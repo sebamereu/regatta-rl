@@ -13,6 +13,9 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # A normal run takes well under a minute. A test that hangs (e.g. a loop
+    # waiting for a key that never comes) fails here instead of after 6 hours.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
