@@ -28,12 +28,12 @@ WORKDIR /app
 # torch. --no-install-project is what keeps the two steps separable.
 COPY pyproject.toml uv.lock README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --extra sim --no-install-project
+    uv sync --frozen --no-dev --extra sim --extra train --no-install-project
 
 COPY src/ ./src/
 COPY configs/ ./configs/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --extra sim
+    uv sync --frozen --no-dev --extra sim --extra train
 
 # Training writes here; mount a volume over it to keep the results.
 RUN mkdir -p /app/runs && useradd --create-home --uid 1000 sailor \

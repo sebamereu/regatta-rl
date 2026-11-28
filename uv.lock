@@ -989,6 +989,9 @@ render = [
 ]
 sim = [
     { name = "gymnasium" },
+]
+train = [
+    { name = "gymnasium" },
     { name = "stable-baselines3" },
     { name = "tensorboard" },
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux'" },
@@ -1006,7 +1009,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "gymnasium", marker = "extra == 'sim'", specifier = ">=0.29,<2" },
+    { name = "gymnasium", marker = "extra == 'sim'", specifier = ">=1.0,<2" },
     { name = "imageio", marker = "extra == 'render'", specifier = ">=2.34,<3" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "omegaconf", specifier = ">=2.4,<3" },
@@ -1014,14 +1017,15 @@ requires-dist = [
     { name = "opencv-python", marker = "extra == 'perception'", specifier = ">=4.9,<5" },
     { name = "playwright", marker = "extra == 'live'", specifier = ">=1.44,<2" },
     { name = "pygame", marker = "extra == 'render'", specifier = ">=2.5,<3" },
-    { name = "stable-baselines3", marker = "extra == 'sim'", specifier = ">=2.3,<3" },
+    { name = "regatta-rl", extras = ["sim"], marker = "extra == 'train'" },
+    { name = "stable-baselines3", marker = "extra == 'train'", specifier = ">=2.3,<3" },
     { name = "supervision", marker = "extra == 'perception'", specifier = ">=0.21,<1" },
-    { name = "tensorboard", marker = "extra == 'sim'", specifier = ">=2.16,<3" },
-    { name = "torch", marker = "sys_platform == 'linux' and extra == 'sim'", specifier = ">=2.2,<3", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "torch", marker = "sys_platform != 'linux' and extra == 'sim'", specifier = ">=2.2,<3" },
+    { name = "tensorboard", marker = "extra == 'train'", specifier = ">=2.16,<3" },
+    { name = "torch", marker = "sys_platform == 'linux' and extra == 'train'", specifier = ">=2.2,<3", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "torch", marker = "sys_platform != 'linux' and extra == 'train'", specifier = ">=2.2,<3" },
     { name = "ultralytics", marker = "extra == 'perception'", specifier = ">=8.2,<9" },
 ]
-provides-extras = ["sim", "render", "perception", "live"]
+provides-extras = ["sim", "train", "render", "perception", "live"]
 
 [package.metadata.requires-dev]
 dev = [

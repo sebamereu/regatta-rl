@@ -124,7 +124,7 @@ Requires [uv](https://docs.astral.sh/uv/). Python 3.11 is pinned in
 ```bash
 git clone https://github.com/sebamereu/regatta-rl.git
 cd regatta-rl
-uv sync                      # core + dev tooling (fast, no torch)
+uv sync --extra sim          # core + dev tooling + gymnasium (fast, no torch)
 uv run pytest -v
 ```
 
@@ -132,7 +132,8 @@ The heavy stacks are optional extras, installed per phase so that nothing
 pulls a browser or a deep learning framework just to run the tests:
 
 ```bash
-uv sync --extra sim          # Phase 1-2: gymnasium, stable-baselines3, torch
+uv sync --extra sim          # Phase 1: gymnasium (a few MB)
+uv sync --extra train        # Phase 2: stable-baselines3, torch, tensorboard
 uv sync --extra render       # Phase 1: pygame renderer, GIF recording
 uv sync --extra perception   # Phase 3: ultralytics, supervision, onnxruntime
 uv sync --extra live         # Phase 3/5: playwright

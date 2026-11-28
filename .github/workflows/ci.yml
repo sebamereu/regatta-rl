@@ -25,11 +25,11 @@ jobs:
       # fails the build if uv.lock is out of date with pyproject.toml, so a
       # dependency change cannot land without its lockfile.
       #
-      # Only the core + dev dependencies are installed: nothing in this phase
-      # imports torch, pygame, ultralytics or playwright. The relevant extra
-      # is added to this step by the phase that first needs it.
+      # Core + dev + the simulator's Gymnasium. Not `train`: the tests never
+      # need PyTorch, and downloading it on every push would make CI slow.
+      # Each phase adds the extra it first needs here.
       - name: Install dependencies
-        run: uv sync --frozen
+        run: uv sync --frozen --extra sim
 
       - name: Lint
         run: uv run ruff check .

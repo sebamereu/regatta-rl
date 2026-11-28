@@ -19,9 +19,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Phase 1-2: the simulator and the RL training stack.
+# Phase 1: the simulator is a Gymnasium environment. A few MB.
 sim = [
-    "gymnasium>=0.29,<2",
+    "gymnasium>=1.0,<2",
+]
+# Phase 2: training. Separate from `sim` because PyTorch alone is hundreds of
+# MB, and nothing needs it until there is something to train.
+train = [
+    "regatta-rl[sim]",
     "stable-baselines3>=2.3,<3",
     "torch>=2.2,<3",
     "tensorboard>=2.16,<3",
