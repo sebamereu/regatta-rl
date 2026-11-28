@@ -53,7 +53,8 @@ last part: no memory required.
 Sailing nearly fits, and the places it does not are the interesting ones:
 
 - **Action**, already fixed by the game: do nothing, steer left, steer right,
-  tack/gybe, flap sails, best VMG. Six discrete choices. The bindings live in
+  tack/gybe, flap sails, spinnaker, best VMG. Seven discrete choices. The
+  bindings live in
   `configs/controls.yaml`, and `controls.py` enforces that the simulator's
   action space and the real game's control map stay in step —
   `REQUIRED_ACTIONS` is the contract.

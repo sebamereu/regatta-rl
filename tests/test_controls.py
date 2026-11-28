@@ -44,12 +44,13 @@ def test_steering_keys_are_the_documented_arrows() -> None:
     assert cfg.controls["steer_right"].key == "ArrowRight"
 
 
-def test_the_three_on_screen_buttons_are_still_placeholders() -> None:
+def test_the_four_on_screen_buttons_are_still_placeholders() -> None:
     # Guards the honesty of the shipped config: these positions have not been
     # measured yet, and this test must be updated (not deleted) in Phase 3.
     assert load_controls().unresolved_actions() == [
         "best_vmg",
         "flap_sails",
+        "spinnaker",
         "tack_gybe",
     ]
 
@@ -93,8 +94,8 @@ def test_a_missing_action_is_rejected() -> None:
 
 def test_an_unknown_action_is_rejected() -> None:
     cfg = _valid_controls()
-    cfg.controls["deploy_spinnaker"] = Control(mode=ControlMode.KEY, key="KeyS")
-    with pytest.raises(ValueError, match="unknown actions: deploy_spinnaker"):
+    cfg.controls["drop_anchor"] = Control(mode=ControlMode.KEY, key="KeyA")
+    with pytest.raises(ValueError, match="unknown actions: drop_anchor"):
         cfg.validate()
 
 

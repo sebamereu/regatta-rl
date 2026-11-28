@@ -39,12 +39,14 @@ from enum import Enum
 # older one rather than mis-parse.
 
 #: Actions that must have a binding. These mirror the simulator's discrete
-#: action space, minus the no-op: "do nothing" needs no key to press.
+#: action space, minus the no-op: "do nothing" needs no key to press. Seven
+#: actions in all, matching the game's controls on a boat with a spinnaker.
 REQUIRED_ACTIONS = (
     "steer_left",
     "steer_right",
     "tack_gybe",
     "flap_sails",
+    "spinnaker",
     "best_vmg",
 )
 
