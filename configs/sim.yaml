@@ -12,17 +12,20 @@ dt_s: 0.5                   # simulation timestep
 max_episode_steps: 2000
 
 wind:
-  mean_direction_deg: 0.0   # 0 = from the north, meteorological convention
+  # Schema and conventions: src/regatta_rl/sim/wind.py.
+  mean_direction_deg: 0.0   # where the wind comes FROM: 0 = from the north
   mean_speed_kn: 10.0
   # Slow oscillating shift: the tactical reason to favour one side of a beat.
+  # Its starting point in the cycle is random per episode (seeded).
   shift_amplitude_deg: 12.0
   shift_period_s: 120.0
-  # Gust cells drifting downwind, sampled as a field.
+  # Circular patches of stronger wind, drifting downwind across the race area.
   gust:
-    enabled: false
-    speed_delta_kn: 3.0
+    enabled: false          # switched on by the Phase 2 curriculum
+    speed_delta_kn: 3.0     # extra wind at a gust's centre (negative = lull)
     radius_m: 60.0
     cell_count: 6
+    area_m: 1600.0          # side of the square, centred on (0, 0), they cross
 
 boat:
   # Polar: boat speed in knots as a function of true wind angle, interpolated
