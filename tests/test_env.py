@@ -263,15 +263,6 @@ def test_the_time_limit_truncates_rather_than_terminates() -> None:
         assert truncated == (i == 4)
 
 
-def test_the_reward_is_zero_until_step_5b() -> None:
-    # Placeholder until the reward is designed; step 5b replaces this test.
-    env = RegattaEnv()
-    env.reset(seed=0)
-    for _ in range(50):
-        _, reward, *_ = env.step(env.action_space.sample())
-        assert reward == 0.0
-
-
 # --- rejecting bad settings --------------------------------------------------
 
 

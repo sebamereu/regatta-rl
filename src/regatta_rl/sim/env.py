@@ -17,7 +17,8 @@ How each part of the MDP maps to the code:
 * **Action**: one of the seven :class:`~regatta_rl.sim.boat.Action` values,
   as a ``Discrete(7)`` space.
 * **Transition**: :meth:`RegattaEnv.step` advances everything by ``dt_s``.
-* **Reward**: Phase 1 step 5b. Until then :meth:`RegattaEnv.step` returns 0.
+* **Reward**: :meth:`RegattaEnv.step` returns the sum of the terms below, and
+  each term separately in ``info["reward_terms"]``.
 
 The observation, and the rule that shapes it
 --------------------------------------------
@@ -42,6 +43,25 @@ itself. Everything is scaled to roughly ``[-1, 1]``, which neural networks
 train on far more easily than on raw metres and knots. The scales
 (:data:`SPEED_SCALE_KN` and friends) are part of the observation's
 definition: Phase 4 must use the same ones.
+
+The reward
+----------
+Weights come from ``sim.yaml -> reward``; ``docs/LEARNING.md`` explains each
+term, and the failure it prevents, at length.
+
+* **progress**: ``vmg_progress`` times the metres of *distance still to sail*
+  gained this step (:meth:`~regatta_rl.sim.course.RaceTracker.remaining_m`:
+  to the start line, then round every mark, then to the finish line). This
+  is the dense signal that makes learning possible at all. Because it is a
+  difference of one quantity, its total over any stretch of sailing is fixed
+  by where that stretch begins and ends: loops, zig-zags and hanging back at
+  the start earn nothing. This is *potential-based shaping*.
+* **mark_rounding** / **finish**: the sparse true objective.
+* **manoeuvre**: ``manoeuvre_penalty`` per tack or gybe started.
+* **timestep**: ``timestep_penalty`` every step: time passing costs.
+* **ocs**: ``ocs_penalty`` for being over the line at the start signal.
+* **out_of_bounds**: ``out_of_bounds_penalty`` for leaving the area, so that
+  ending an episode early is never a cheap escape from the time penalty.
 
 When an episode ends
 --------------------
@@ -167,14 +187,16 @@ class EpisodeConfig:
 
 @dataclass
 class RewardConfig:
-    """Reward weights (``sim.yaml -> reward``). Used from Phase 1 step 5b.
+    """Reward weights (``sim.yaml -> reward``). See the module docstring.
 
     Attributes:
-        vmg_progress: Per metre of progress toward the next target.
-        mark_rounding: Bonus for rounding a mark.
-        finish: Bonus for finishing.
-        manoeuvre_penalty: Cost of each tack or gybe.
-        timestep_penalty: Cost of each step, i.e. of time passing.
+        vmg_progress: Per metre of distance-still-to-sail gained (>= 0).
+        mark_rounding: Bonus for rounding a mark (>= 0).
+        finish: Bonus for finishing (>= 0).
+        manoeuvre_penalty: Per tack or gybe started (<= 0).
+        timestep_penalty: Per step, i.e. for time passing (<= 0).
+        ocs_penalty: For being over the line at the start signal (<= 0).
+        out_of_bounds_penalty: For leaving the race area (<= 0).
     """
 
     vmg_progress: float = 1.0
@@ -182,6 +204,8 @@ class RewardConfig:
     finish: float = 200.0
     manoeuvre_penalty: float = -2.0
     timestep_penalty: float = -0.05
+    ocs_penalty: float = -20.0
+    out_of_bounds_penalty: float = -50.0
 
 
 @dataclass
@@ -275,29 +299,35 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
 
         Returns:
             ``(observation, reward, terminated, truncated, info)``. ``info``
-            holds this step's race events, the race status, and the boat's
-            position (for logging and rendering, never for the policy).
+            holds this step's race events, each reward term, the race status,
+            and the boat's position (for logging and rendering, never for
+            the policy).
         """
         act = Action(int(action))
-        boat = self.boat
+        boat, tracker = self.boat, self.tracker
         p0 = (boat.x_m, boat.y_m)
+        remaining_before = tracker.remaining_m(p0)
+        manoeuvre_started = act is Action.TACK_GYBE and not boat.is_manoeuvring
+
         boat.step(act, self.wind.at(self.t_s, *p0), self.cfg.dt_s)
         self.t_s += self.cfg.dt_s
         self.steps += 1
         p1 = (boat.x_m, boat.y_m)
-        events = self.tracker.update(self.t_s, p0, p1)
+        events = tracker.update(self.t_s, p0, p1)
+        remaining_after = tracker.remaining_m(p1)
 
         out_of_bounds = math.hypot(*p1) > self.cfg.episode.out_of_bounds_m
-        terminated = out_of_bounds or self.tracker.status is RaceStatus.FINISHED
+        terminated = out_of_bounds or tracker.status is RaceStatus.FINISHED
         truncated = not terminated and self.steps >= self.cfg.max_episode_steps
-        reward = self._reward(events)
-        return (
-            self._observe(),
-            reward,
-            terminated,
-            truncated,
-            self._info(events, out_of_bounds=out_of_bounds),
+        terms = self._reward_terms(
+            remaining_before - remaining_after,
+            events,
+            manoeuvre_started=manoeuvre_started,
+            out_of_bounds=out_of_bounds,
         )
+        info = self._info(events, out_of_bounds=out_of_bounds)
+        info["reward_terms"] = terms
+        return self._observe(), sum(terms.values()), terminated, truncated, info
 
     # --- internals -----------------------------------------------------------
 
@@ -322,9 +352,35 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         self.t_s = 0.0
         self.steps = 0
 
-    def _reward(self, events: list[RaceEvent]) -> float:  # noqa: ARG002 (5b uses it)
-        """The reward for one step. Phase 1 step 5b defines it; 0 until then."""
-        return 0.0
+    def _reward_terms(
+        self,
+        progress_m: float,
+        events: list[RaceEvent],
+        *,
+        manoeuvre_started: bool,
+        out_of_bounds: bool,
+    ) -> dict[str, float]:
+        """Each part of one step's reward (see the module docstring).
+
+        Args:
+            progress_m: Distance still to sail before the step, minus after it.
+            events: The race events of this step.
+            manoeuvre_started: Whether a tack or gybe began this step.
+            out_of_bounds: Whether the boat left the area this step.
+
+        Returns:
+            Term name to value; the step's reward is their sum.
+        """
+        w = self.cfg.reward
+        return {
+            "progress": w.vmg_progress * progress_m,
+            "mark_rounding": w.mark_rounding * events.count(RaceEvent.ROUNDED_MARK),
+            "finish": w.finish * events.count(RaceEvent.FINISHED),
+            "manoeuvre": w.manoeuvre_penalty * manoeuvre_started,
+            "timestep": w.timestep_penalty,
+            "ocs": w.ocs_penalty * events.count(RaceEvent.OCS),
+            "out_of_bounds": w.out_of_bounds_penalty * out_of_bounds,
+        }
 
     def _observe(self) -> NDArray[np.float32]:
         """Build the observation vector described by :data:`OBSERVATION`."""
@@ -421,6 +477,18 @@ def _validate(cfg: SimConfig) -> None:
             f"start_heading_noise_deg must be in [0, 90), "
             f"got {ep.start_heading_noise_deg}"
         )
+    w = cfg.reward
+    for name in ("vmg_progress", "mark_rounding", "finish"):
+        if getattr(w, name) < 0.0:
+            raise ValueError(f"reward.{name} is a bonus and must be >= 0")
+    for name in (
+        "manoeuvre_penalty",
+        "timestep_penalty",
+        "ocs_penalty",
+        "out_of_bounds_penalty",
+    ):
+        if getattr(w, name) > 0.0:
+            raise ValueError(f"reward.{name} is a penalty and must be <= 0")
     furthest_start = cfg.course.leg_length_m / 2.0 + ep.start_behind_max_m
     if ep.out_of_bounds_m <= furthest_start:
         raise ValueError(

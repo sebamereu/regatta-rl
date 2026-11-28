@@ -1,23 +1,22 @@
 # Learning reinforcement learning, through this repo
 
-I come from real-time computer vision — C++/CUDA, detection and tracking —
-and RL is new to me. This file is where each concept gets explained once,
-properly, against the code in this repo that uses it. It grows one section
-per phase, and it is written for the version of me that starts the next
-phase.
+I come from real-time computer vision (C++/CUDA, detection and tracking),
+and RL is new to me. This file explains each concept once, properly, against
+the code in this repo that uses it. It grows one section per phase, and it is
+written for the version of me that starts the next phase.
 
-Status: **Phase 0**. Only the framing below exists; the sections marked
-*(Phase N)* are placeholders, and saying so is more useful than writing
-filler.
+Status: **Phase 1**: the MDP, observation design, reward shaping, and how
+episodes end are written up. The *(Phase N)* rows below are still to come.
 
 ## Concept map
 
 | Concept | Where it lives in this repo | Status |
 |---|---|---|
-| MDP: state, action, reward, transition | `sim/env.py` | Phase 1 |
-| Observation design | `sim/env.py` | Phase 1 |
-| Reward shaping | `configs/sim.yaml` → `reward:` | Phase 1 |
-| Episode termination vs truncation | `sim/env.py` | Phase 1 |
+| MDP: state, action, reward, transition | `src/regatta_rl/sim/env.py` | [below](#the-mdp-now-in-code) |
+| Making the state Markov | `manoeuvre_remaining`, `spinnaker_timer` in `env.py` | [below](#the-mdp-now-in-code) |
+| Observation design | `OBSERVATION` in `env.py` | [below](#designing-the-observation) |
+| Reward shaping, potential-based | `RegattaEnv._reward_terms`, `RaceTracker.remaining_m` | [below](#reward-shaping-and-the-exploit-i-nearly-shipped) |
+| Episode termination vs truncation | `RegattaEnv.step` in `env.py` | [below](#when-an-episode-ends-terminated-vs-truncated) |
 | Heuristic baseline (why you need one) | `agents/heuristic.py` | Phase 2 |
 | Policy gradients, PPO | `configs/ppo.yaml`, `train.py` | Phase 2 |
 | Value-based methods, DQN | `configs/dqn.yaml` | Phase 2 |
@@ -26,60 +25,227 @@ filler.
 | Sim-to-real gap | `bridge/` | Phase 4 |
 | Domain randomisation | `sim/randomisation.py` | Phase 4 |
 
-## Why a simulator at all (Phase 0)
+## Why a simulator at all
 
 The one number that explains the whole architecture: PPO on a task this size
 needs on the order of a million environment steps to get good. At the real
-game's pace — a few actions per second, a race lasting minutes — that is
+game's pace (a few actions per second, a race lasting minutes) that is
 years of wall-clock time, and it would mean running a bot against a live
 service for all of it. A simulator makes a step cost microseconds instead of
 seconds, and makes the cost mine.
 
 The price is that the simulator is *wrong*. Its wind model is a sine wave
-plus noise, its polar diagram is a curve I typed in by hand. A policy trained
-against a wrong model learns the wrong model's quirks. Two things in the plan
-exist purely to pay that price down: calibrating the polar from recorded
-gameplay, and domain randomisation — deliberately training against a *family*
-of slightly wrong simulators so the policy cannot rely on any one quirk.
-That is the sim-to-real part, and it is Phase 4, not an afterthought.
+plus drifting gusts; its polar diagrams are curves I typed in by hand. A
+policy trained against a wrong model learns the wrong model's quirks. Two
+things in the plan exist purely to pay that price down: calibrating the
+polar from recorded gameplay, and domain randomisation, i.e. deliberately
+training against a *family* of slightly wrong simulators so the policy
+cannot rely on any one quirk. That is the sim-to-real part, and it is
+Phase 4, not an afterthought.
 
-## The MDP framing, before any code (Phase 0)
+## The MDP, now in code
 
-RL assumes the problem is a Markov Decision Process: at each step the agent
-sees a state, picks an action, gets a reward and lands in a new state — and
-crucially, the state contains everything needed to decide. "Markov" is that
-last part: no memory required.
+RL assumes the problem is a **Markov Decision Process**: at each step the
+agent sees a state, picks an action, gets a reward and lands in a new state,
+and the state contains everything needed to decide. "Markov" is that last
+part: what happens next depends only on *now*, not on how you got here.
 
-Sailing nearly fits, and the places it does not are the interesting ones:
+`RegattaEnv` (`src/regatta_rl/sim/env.py`) is that MDP:
 
-- **Action**, already fixed by the game: do nothing, steer left, steer right,
-  tack/gybe, flap sails, spinnaker, best VMG. Seven discrete choices. The
-  bindings live in
-  `configs/controls.yaml`, and `controls.py` enforces that the simulator's
-  action space and the real game's control map stay in step —
-  `REQUIRED_ACTIONS` is the contract.
-- **State** is where the Markov assumption strains. Boat speed during a tack
-  depends on when the tack started; a wind shift is only readable as a trend.
-  Phase 1 handles this by putting the manoeuvre's progress *into* the
-  observation rather than hoping the policy infers it — making the state
-  Markov by construction is usually cheaper than reaching for a recurrent
-  policy.
-- **Reward** is the part that is genuinely designed rather than given. Phase 1
-  documents each term next to the exploit it closes; the sketch is already in
-  `configs/sim.yaml`. The pattern to learn: a dense term to make early
-  learning possible at all (progress toward the mark), a sparse term for the
-  thing actually wanted (rounding marks, finishing), and penalties to stop
-  the dense term being farmed (per manoeuvre, per timestep).
+| MDP part | In this repo |
+|---|---|
+| State | the boat, the wind field, the race tracker, the clock |
+| Observation | 26 floats, `OBSERVATION` in `env.py` |
+| Action | `Action`, 7 values, a `Discrete(7)` space |
+| Transition | `RegattaEnv.step()`, which advances everything by `dt_s` = 0.5 s |
+| Reward | `RegattaEnv._reward_terms()`, weights in `configs/sim.yaml` |
+
+The seven actions are fixed by the game: nothing, steer left, steer right,
+tack/gybe, flap sails, spinnaker, best VMG. `REQUIRED_ACTIONS` in
+`controls.py` and a test in `tests/test_boat.py` keep the simulator's action
+list and the real game's control map identical, in the same order.
+
+**Where sailing is not Markov, and the fix.** Position, heading and speed
+are not enough to predict what happens next. A boat 2 s into a 4 s tack
+behaves differently from one that has not started tacking; a spinnaker
+halfway through its hoist will pull in 2 s, one that has not been pressed
+will not. A policy that only saw position, heading and speed would be
+facing a problem that is *not* an MDP, and RL's guarantees would quietly
+stop applying.
+
+There are two cures. One is a recurrent policy (an LSTM) that remembers
+the past. The other, used here, is to **put the hidden state into the
+observation**: `manoeuvre_remaining`, the spinnaker's one-hot state and
+`spinnaker_timer`, and `best_vmg_on`. Making the state Markov by
+construction is almost always cheaper than asking a network to infer it.
+
+What is still *not* Markov: a wind shift's **trend**. The observation says
+the wind is 8 deg right of the mean now, not whether it is still veering or
+about to swing back. A good sailor reads that from the last minute of wind.
+If the trained agent tacks too late on shifts, adding a short history of
+`wind_shift` (or stacking the last few observations) is the next thing to
+try.
+
+## Designing the observation
+
+Three rules, each with a test or a reason behind it:
+
+**1. Only what the game shows, only relative.** In Phase 4 the same vector
+is built from screenshots, so everything in it must be on screen, and
+nothing may depend on which way the course happens to point. So there is
+no absolute position and no compass heading: the agent sees the TWA (the
+boat against the wind), the target's bearing *relative to its bow*, and the
+wind's shift *from the course axis*. `tests/test_env.py` rotates the whole
+course and wind by 90 deg and requires identical observations. When I
+deliberately leaked the raw wind direction into the vector, that test was
+the one that failed.
+
+**2. Angles as sine and cosine.** -179 deg and +179 deg are almost the same
+direction but very different numbers. Given raw degrees, a network would
+have to learn the wrap-around itself; given `(sin, cos)` it never sees one.
+A bonus with TWA: `twa_sin` reads as "which tack" (+ starboard) and
+`twa_cos` as "upwind or downwind".
+
+**3. Scaled to roughly [-1, 1].** Neural networks train far more easily on
+inputs of similar size than on a mix of knots, metres and seconds. The
+scales (`SPEED_SCALE_KN` etc.) are part of the observation's *definition*:
+Phase 4 must use the same ones, or the policy sees a different world.
+
+**A limitation, noted rather than hidden.** Features are clipped to their
+bounds, so the agent loses resolution beyond them: `start_line_side`
+saturates 200 m from the line. `target_distance` keeps growing, so the boat
+never becomes lost to itself.
+
+## Reward shaping, and the exploit I nearly shipped
+
+The reward is the only way to tell the agent what you want, and it will
+optimise *exactly* what you wrote, not what you meant.
+
+**Sparse vs dense.** The true objective is sparse: finish (+200), round
+marks (+50 each). A randomly acting boat essentially never rounds a mark, so
+on those terms alone it would see a reward of zero for millions of steps and
+learn nothing. *Shaping* adds a dense signal that points the right way
+early: here, **progress**, +1 per metre of "distance still to sail" gained.
+
+**The danger of shaping** is that the agent optimises the shaping instead
+of the goal. The classic failure is a reward for being *near* the mark: the
+agent learns to park next to it forever.
+
+**Potential-based shaping** (Ng, Harada & Russell, 1999) is the fix with a
+proof behind it. Pick any function of the state, the *potential* Phi(s),
+and pay `F = gamma * Phi(s') - Phi(s)` on every step. Then the shaping
+provably does not change which policy is optimal. The intuition is that the
+payments telescope: over any stretch of sailing, they sum to (roughly) Phi
+at the end minus Phi at the start, so *how* you got there earns nothing.
+
+Here `Phi(s) = -vmg_progress * remaining(s)`, where `remaining(s)` is
+`RaceTracker.remaining_m()`: the distance to the start line until the boat
+has started, then to the current mark, plus every leg after it, with the
+start and finish measured to the nearest point of their line. The progress
+term is the change in that one number. Two tests guard the property:
+
+* `test_progress_cannot_be_farmed_whatever_the_boat_does` sails random
+  actions, with shifts and gusts on, and checks that the total progress
+  reward equals `remaining(start) - remaining(end)` to 1e-6, whatever the
+  path.
+* `test_it_never_jumps_at_the_start_a_rounding_or_the_finish` checks that
+  `remaining` changes by no more than the distance actually sailed, even on
+  the step where a mark is rounded and the target switches. A jump there
+  would be free reward for crossing a line.
+
+**The exploit I nearly shipped.** My first proposal was "no progress reward
+before the start signal", so that the agent would not learn to rush the
+line. Working through it before coding: if progress only counts from the
+signal, a boat *further back* at the signal has more distance left, so it
+collects *more* progress reward in total. Each extra metre behind the line
+is worth +1 and costs only about 0.05 in time penalty. The agent would have
+learned to sit as far back as possible at every start, the exact opposite of
+good sailing. Defining the potential at every step, pre-start included,
+makes that impossible (the total is fixed by where the boat began and
+ended). When I put my original version back in on purpose, six tests
+failed.
+
+So rushing the line *does* pay progress now, and the OCS penalty is what
+stops it: a boat over early has to sail back, which gives that progress
+back, and then pays -20 on top.
+
+**Two honest footnotes.**
+
+* *The discount.* Ng's guarantee is for `F = gamma * Phi(s') - Phi(s)`, with
+  the same `gamma` the agent uses (0.99 in `configs/ppo.yaml`). This repo pays
+  the undiscounted `Phi(s') - Phi(s)`, which is what "progress" means
+  intuitively. The difference works out to an extra, small per-step cost
+  proportional to the distance still to sail, which pushes toward finishing
+  sooner: the same direction as the real goal, so I accept it. The thing to
+  watch in Phase 2 is a greedy bias, e.g. reaching off toward the mark
+  instead of tacking on a shift.
+* *Terminal states.* The theory wants Phi = 0 in every terminal state.
+  Finishing gives `remaining = 0`, so that holds. Going out of bounds does
+  **not** reset `remaining` to 0, on purpose. If it did, leaving the area would
+  pay out the whole rest of the course (about 1600) in one step, and with
+  discounting a lump sum now is worth far more than the same amount spread
+  over the next 1500 steps. That would be a catastrophic exploit, so out of
+  bounds keeps its true potential and pays -50 instead.
+
+**Every term, and the failure it prevents:**
+
+| Term | Default | Why it exists | Failure it prevents |
+|---|---|---|---|
+| `progress` | +1 / m | dense signal, learnable from random play | nothing to learn from for millions of steps |
+| `mark_rounding` | +50 | the true, sparse objective | passing the mark without rounding it |
+| `finish` | +200 | the true, sparse objective | treating the race as never-ending |
+| `manoeuvre` | -2 / tack | makes a tack's cost immediate, not only through lost speed later | dithering: tacking on every small shift |
+| `timestep` | -0.05 / step | time passing costs | being slow when nothing else says hurry |
+| `ocs` | -20 | over the line at the signal | rushing the line (progress pays for it otherwise) |
+| `out_of_bounds` | -50 | leaving the area ends the episode | escaping the time penalty by quitting |
+
+**A correction to my Phase 0 notes.** I wrote there that the penalties exist
+"to stop the dense term being farmed". That was the wrong mental model.
+Farming is prevented by *how progress is defined* (a potential); no penalty
+could have closed the "start far back" exploit above. The penalties encode
+real costs instead: time, tacks, being over early.
+
+The `manoeuvre` penalty is also a deliberate double charge: the physics
+already costs a tack 45% of the boat's speed. The explicit -2 makes the
+cost visible on the step it is chosen, which helps credit assignment, at the
+risk of an agent that tacks slightly too rarely. Phase 2's comparison with
+the heuristic sailor will show which way that goes.
+
+`configs/sim.yaml` validates the signs (bonuses >= 0, penalties <= 0), so a
+typo cannot quietly turn a penalty into a prize.
+
+## When an episode ends: terminated vs truncated
+
+Gymnasium's `step()` returns two booleans, and RL algorithms need them kept
+apart:
+
+* **terminated**: the task itself is over. Here: the boat *finished*, or went
+  *out of bounds*. Nothing follows this state, so its future value is zero.
+* **truncated**: the episode was cut off by `max_episode_steps` while the race
+  was still on. The boat could have kept sailing; there *is* a future, we
+  just stopped watching.
+
+It matters because of how value estimates are learned. The target for "how
+good was this step" is roughly `reward + gamma * V(next state)`. On a
+*terminated* step the second part must be dropped, since there is no next
+state. On a *truncated* step it must be **kept**: drop it there and the agent
+learns that being mid-race at second 1000 is worthless, which teaches it
+nonsense about time. Mixing the two up is a classic, silent RL bug; a test
+in `tests/test_env.py` fails if the time limit ever reports `terminated`.
 
 ## Reading list
 
 Kept short on purpose; each entry earned its place by being the thing that
 made something click.
 
-- Sutton & Barto, *Reinforcement Learning: An Introduction* (2nd ed.) —
+- Sutton & Barto, *Reinforcement Learning: An Introduction* (2nd ed.):
   chapters 3 (MDPs) and 13 (policy gradients).
-- The [Gymnasium](https://gymnasium.farama.org/) API docs — the `Env`
-  contract is small, and reading it beats guessing.
+- Ng, Harada & Russell, *Policy invariance under reward transformations:
+  theory and application to reward shaping* (ICML 1999): the paper behind
+  the progress term.
+- The [Gymnasium](https://gymnasium.farama.org/) API docs: the `Env`
+  contract is small, and reading it beats guessing. Its page on handling
+  time limits explains terminated vs truncated.
 - Stable-Baselines3's [PPO
   page](https://stable-baselines3.readthedocs.io/en/master/modules/ppo.html),
   specifically for what each hyperparameter in `configs/ppo.yaml` does.

@@ -98,9 +98,17 @@ course:
 
 reward:
   # Every term is documented in docs/LEARNING.md together with the failure
-  # mode it exists to prevent.
+  # it exists to prevent. Signs are checked: bonuses >= 0, penalties <= 0.
+  #
+  # Per metre of progress along the WHOLE remaining course (start line, every
+  # mark, finish), at every step including the pre-start. Because it is a
+  # difference of one "distance still to sail" quantity, the total over an
+  # episode depends only on where the boat started and ended: no path, loop
+  # or start position can farm it (potential-based shaping).
   vmg_progress: 1.0
   mark_rounding: 50.0
   finish: 200.0
-  manoeuvre_penalty: -2.0
-  timestep_penalty: -0.05
+  manoeuvre_penalty: -2.0       # per tack or gybe started
+  timestep_penalty: -0.05       # per step: time passing costs
+  ocs_penalty: -20.0            # over the line at the start signal
+  out_of_bounds_penalty: -50.0  # leaving the area: never a cheap way out

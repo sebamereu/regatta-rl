@@ -44,6 +44,15 @@ downwind for the leeward one), **from right to left**, no further than
 never crosses that line, and one that goes round the wrong way crosses it
 the other way. Both are tested.
 
+Distance still to sail
+----------------------
+:meth:`RaceTracker.remaining_m` is how far the boat still has to go to
+finish: to the start line (until it has started), then to the current mark,
+plus every leg after that, mark to mark. The finish and the start are lines,
+so the distance to them is to the nearest point of the line, which is zero
+anywhere along it. The reward's progress term (Phase 1 step 5b) is the
+change in this one number, which is what makes it impossible to farm.
+
 Laylines
 --------
 A layline is the line from which a boat can reach a mark on one tack, sailing
@@ -175,6 +184,14 @@ class Course:
             self.start_centre, _along(self.upwind, cfg.leeward_mark_offset_m)
         )
         self.legs = self._build_legs()
+        # _after_leg[k]: from leg k's target to the finish, along the legs.
+        self._after_leg = [0.0] * len(self.legs)
+        for k in range(len(self.legs) - 2, -1, -1):
+            hop = _distance(self.legs[k].target, self.legs[k + 1].target)
+            self._after_leg[k] = hop + self._after_leg[k + 1]
+        self._from_start_line = (
+            _distance(self.start_centre, self.legs[0].target) + self._after_leg[0]
+        )
 
     def _build_legs(self) -> list[Leg]:
         windward = Leg(LegKind.UPWIND, "windward", self.windward_mark, False)
@@ -192,6 +209,44 @@ class Course:
             Positive on the course side, negative on the pre-start side.
         """
         return _dot(_sub(p, self.start_centre), self.upwind)
+
+    def distance_to_line_m(self, p: Point) -> float:
+        """Distance to the nearest point of the start/finish line.
+
+        Args:
+            p: A position.
+
+        Returns:
+            Metres to the line between the pin and the committee boat: zero
+            anywhere on it, and measured to the nearer end beyond its ends.
+        """
+        offset = _sub(p, self.start_centre)
+        half = self.cfg.start_line_width_m / 2.0
+        along = max(-half, min(half, _dot(offset, self.right)))
+        return _distance(p, _add(self.start_centre, _along(self.right, along)))
+
+    def remaining_m(self, p: Point, status: RaceStatus, leg_index: int) -> float:
+        """How far a boat at ``p`` still has to sail to finish.
+
+        Args:
+            p: The boat's position.
+            status: Where it is in the race.
+            leg_index: Which leg it is on (used once it is racing).
+
+        Returns:
+            Metres: to the start line and then the whole course before the
+            start, to the current target plus the legs after it while
+            racing, and zero once finished.
+        """
+        if status is RaceStatus.FINISHED:
+            return 0.0
+        if status is not RaceStatus.RACING:
+            return self.distance_to_line_m(p) + self._from_start_line
+        leg = self.legs[leg_index]
+        to_target = (
+            self.distance_to_line_m(p) if leg.is_finish else _distance(p, leg.target)
+        )
+        return to_target + self._after_leg[leg_index]
 
     def crossed_line(self, p0: Point, p1: Point, *, upwind: bool) -> bool:
         """Whether moving from ``p0`` to ``p1`` crossed the line between its ends.
@@ -275,6 +330,17 @@ class RaceTracker:
         """
         leg = self.current_leg
         return self.course.start_centre if leg is None else leg.target
+
+    def remaining_m(self, p: Point) -> float:
+        """How far a boat at ``p`` still has to sail, given the race so far.
+
+        Args:
+            p: The boat's position.
+
+        Returns:
+            See :meth:`Course.remaining_m`.
+        """
+        return self.course.remaining_m(p, self.status, self.leg_index)
 
     def update(self, t_s: float, p0: Point, p1: Point) -> list[RaceEvent]:
         """Apply the rules to one timestep's movement.
@@ -388,6 +454,10 @@ def _along(direction: Point, length: float) -> Point:
 
 def _dot(a: Point, b: Point) -> float:
     return a[0] * b[0] + a[1] * b[1]
+
+
+def _distance(a: Point, b: Point) -> float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
 def _validate(cfg: CourseConfig) -> None:

@@ -18,5 +18,5 @@ millions of steps on a laptop CPU. It is built one component at a time:
   Gymnasium environment that ties them together: the observation, the action
   space, and when an episode ends.
 
-Still to come in Phase 1: the reward, and a renderer.
+Still to come in Phase 1: a renderer.
 """

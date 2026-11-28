@@ -308,6 +308,63 @@ def test_a_whole_two_lap_race_reports_every_event_in_order() -> None:
     ]
 
 
+# --- distance still to sail --------------------------------------------------
+
+
+def test_distance_to_the_line_is_zero_anywhere_on_it() -> None:
+    course = _course()
+    for x in (-60.0, 0.0, 35.0, 60.0):
+        assert course.distance_to_line_m((x, -400.0)) == pytest.approx(0.0)
+
+
+def test_distance_to_the_line_is_measured_to_its_nearest_point() -> None:
+    course = _course()
+    assert course.distance_to_line_m((10.0, -430.0)) == pytest.approx(30.0)
+    # Beyond the pin end: straight to the pin.
+    assert course.distance_to_line_m((-90.0, -440.0)) == pytest.approx(50.0)
+
+
+def test_before_the_start_the_whole_course_is_still_to_sail() -> None:
+    tracker = RaceTracker(_course(laps=1))
+    # 20 m to the line, then 800 m up and 800 m back down.
+    assert tracker.remaining_m((0.0, -420.0)) == pytest.approx(20.0 + 1600.0)
+
+
+def test_while_racing_it_is_the_mark_plus_the_legs_after_it() -> None:
+    tracker = _racing(laps=2)
+    # 300 m to the windward mark, then 750 down to leeward, 750 back up, and
+    # 800 down to the finish line.
+    assert tracker.remaining_m((0.0, 100.0)) == pytest.approx(300.0 + 750.0 * 2 + 800.0)
+
+
+def test_it_is_zero_once_finished() -> None:
+    tracker = _racing()
+    _sail(tracker, PORT_ROUNDING_WINDWARD, t0=20.0)
+    _sail(tracker, [(-30.0, 300.0), (0.0, -390.0), (0.0, -410.0)], t0=40.0)
+    assert tracker.remaining_m((0.0, -410.0)) == 0.0
+
+
+def test_it_never_jumps_at_the_start_a_rounding_or_the_finish() -> None:
+    # The reward's progress term is the change in this number, so a jump
+    # would be free reward (or a free penalty) for crossing a line.
+    tracker = RaceTracker(_course())
+    tracker.update(PRESTART_S, (0.0, -420.0), (0.0, -410.0))
+    path = [
+        (0.0, -410.0),
+        (0.0, -395.0),  # the start
+        (30.0, 350.0),
+        *PORT_ROUNDING_WINDWARD,  # the rounding
+        (0.0, -390.0),
+        (0.0, -410.0),  # the finish
+    ]
+    for p0, p1 in pairwise(path):
+        before = tracker.remaining_m(p0)
+        tracker.update(30.0, p0, p1)
+        after = tracker.remaining_m(p1)
+        assert abs(before - after) <= math.dist(p0, p1) + 1e-9
+    assert tracker.status is RaceStatus.FINISHED
+
+
 # --- bearings ----------------------------------------------------------------
 
 
