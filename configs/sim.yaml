@@ -68,11 +68,21 @@ boat:
       tws_exponent: 0.5
 
 course:
-  # Windward-leeward: start line, windward mark, leeward gate, finish.
+  # Windward-leeward, laid out along the mean wind direction. Schema, rules
+  # and the rounding test: src/regatta_rl/sim/course.py.
+  #   laps: 1 -> start, windward mark, finish (downwind, on the start line)
+  #   laps: 2 -> start, windward, leeward, windward, finish
   start_line_width_m: 120.0
-  leg_length_m: 800.0
-  mark_rounding_radius_m: 20.0
+  leg_length_m: 800.0       # start line centre to windward mark
+  # A mark counts as rounded only if the boat goes round it, leaving it to
+  # port, within this distance of it. Real racing's zone is 3 hull lengths;
+  # this is wider on purpose, to give a learning agent some slack.
+  rounding_zone_m: 40.0
+  leeward_mark_offset_m: 50.0   # leeward mark this far upwind of the line
   laps: 1
+  # Countdown to the start signal. Real races use 5 minutes; the game's
+  # countdown is shorter, and 60 s is a GUESS. Crossing early = OCS.
+  prestart_s: 60.0
 
 reward:
   # Every term is documented in docs/LEARNING.md together with the failure

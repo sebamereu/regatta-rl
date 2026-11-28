@@ -11,7 +11,10 @@ millions of steps on a laptop CPU. It is built one component at a time:
 * :mod:`regatta_rl.sim.boat` — boat movement, steering, inertia, tacks and
   gybes, flapping, the spinnaker and best VMG, and
   :class:`~regatta_rl.sim.boat.Action`, the seven actions.
+* :mod:`regatta_rl.sim.course` — the windward-leeward course and the race
+  rules: the start (and being over early), rounding marks to port, the
+  finish, and laylines.
 
-Still to come in Phase 1: the race course, the Gymnasium environment that
-ties everything together, and a renderer.
+Still to come in Phase 1: the Gymnasium environment that ties everything
+together, and a renderer.
 """
