@@ -92,7 +92,7 @@ change the observation's size, which means retraining from scratch.
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, SupportsFloat
+from typing import TYPE_CHECKING, Any, SupportsFloat
 
 import gymnasium as gym
 import numpy as np
@@ -104,6 +104,7 @@ from regatta_rl.sim.course import (
     Course,
     CourseConfig,
     LegKind,
+    Point,
     RaceEvent,
     RaceStatus,
     RaceTracker,
@@ -111,6 +112,9 @@ from regatta_rl.sim.course import (
     layline_distances_m,
 )
 from regatta_rl.sim.wind import WindConfig, WindField
+
+if TYPE_CHECKING:
+    from regatta_rl.sim.render import Renderer
 
 #: Boat speed and VMG are divided by this (knots).
 SPEED_SCALE_KN = 10.0
@@ -249,14 +253,38 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
 
     Args:
         config: Simulator settings; ``configs/sim.yaml`` if omitted.
+        render_mode: ``None`` (the default, and what training uses),
+            ``"rgb_array"`` (``render()`` returns an image) or ``"human"``
+            (a window, redrawn every step). Both need the ``render`` extra;
+            see :mod:`regatta_rl.sim.render`.
+        render_size_px: Width and height of a rendered frame.
 
     Raises:
-        ValueError: If a setting is out of range.
+        ValueError: If a setting is out of range, or the render mode unknown.
     """
 
-    metadata: dict[str, Any] = {"render_modes": []}  # noqa: RUF012 (Gymnasium API)
+    # render_fps: playback speed of "human" mode. At dt_s = 0.5 that is ten
+    # times real time.
+    metadata: dict[str, Any] = {  # noqa: RUF012 (Gymnasium API)
+        "render_modes": ["rgb_array", "human"],
+        "render_fps": 20,
+    }
 
-    def __init__(self, config: SimConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: SimConfig | None = None,
+        *,
+        render_mode: str | None = None,
+        render_size_px: int = 640,
+    ) -> None:
+        if render_mode is not None and render_mode not in self.metadata["render_modes"]:
+            raise ValueError(
+                f"render_mode must be one of {self.metadata['render_modes']} or None, "
+                f"got {render_mode!r}"
+            )
+        self.render_mode = render_mode
+        self.render_size_px = render_size_px
+        self._renderer: Renderer | None = None
         self.cfg = config if config is not None else load_sim_config()
         _validate(self.cfg)
         self._low = np.array([lo for _, lo, _ in OBSERVATION], dtype=np.float32)
@@ -266,6 +294,10 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         # The course depends only on the mean wind, so it is the same every
         # episode; everything random is rebuilt in reset().
         self.course = Course(self.cfg.course, self.cfg.wind.mean_direction_deg)
+        # For the renderer only (set per episode); the policy never sees these.
+        self.last_action: Action | None = None
+        self.episode_return = 0.0
+        self.track: list[Point] = []
         self._new_episode(np.random.default_rng(0))
 
     # --- the Gymnasium API ---------------------------------------------------
@@ -285,6 +317,8 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         """
         super().reset(seed=seed, options=options)
         self._new_episode(self.np_random)
+        if self.render_mode == "human":
+            self.render()
         return self._observe(), self._info([], out_of_bounds=False)
 
     def step(
@@ -327,7 +361,37 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         )
         info = self._info(events, out_of_bounds=out_of_bounds)
         info["reward_terms"] = terms
-        return self._observe(), sum(terms.values()), terminated, truncated, info
+        reward = sum(terms.values())
+        self.last_action = act
+        self.episode_return += reward
+        if self.render_mode is not None:
+            self.track.append(p1)
+        if self.render_mode == "human":
+            self.render()
+        return self._observe(), reward, terminated, truncated, info
+
+    def render(self) -> NDArray[np.uint8] | None:
+        """Draw the current state, as chosen by ``render_mode``.
+
+        Returns:
+            A ``(height, width, 3)`` image for ``"rgb_array"``; ``None`` for
+            ``"human"`` (the window is updated) and when ``render_mode`` is
+            ``None`` (nothing is drawn).
+        """
+        if self.render_mode is None:
+            return None
+        if self._renderer is None:
+            # Imported here so that training never needs pygame installed.
+            from regatta_rl.sim.render import Renderer
+
+            self._renderer = Renderer(self, self.render_size_px)
+        return self._renderer.render(self.render_mode)
+
+    def close(self) -> None:
+        """Release the renderer's window, if any."""
+        if self._renderer is not None:
+            self._renderer.close()
+            self._renderer = None
 
     # --- internals -----------------------------------------------------------
 
@@ -351,6 +415,9 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         self.boat = Boat(cfg.boat, x_m=x, y_m=y, heading_deg=heading, speed_kn=0.0)
         self.t_s = 0.0
         self.steps = 0
+        self.last_action = None
+        self.episode_return = 0.0
+        self.track = [(x, y)]
 
     def _reward_terms(
         self,

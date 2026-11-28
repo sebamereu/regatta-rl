@@ -17,6 +17,7 @@ millions of steps on a laptop CPU. It is built one component at a time:
 * :mod:`regatta_rl.sim.env` — :class:`~regatta_rl.sim.env.RegattaEnv`, the
   Gymnasium environment that ties them together: the observation, the action
   space, and when an episode ends.
-
-Still to come in Phase 1: a renderer.
+* :mod:`regatta_rl.sim.render` — draws the race (course, laylines, wind,
+  the boat and its track) for debugging, and records episodes as GIFs.
+  Optional: needs the ``render`` extra, and training never imports it.
 """
