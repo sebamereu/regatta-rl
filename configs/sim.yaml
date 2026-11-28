@@ -1,0 +1,53 @@
+# Sailing simulator configuration — PHASE 1 PLACEHOLDER.
+#
+# These values are a plausible starting point, NOT Virtual Regatta Inshore's
+# real numbers. The polar diagram in particular is hand-written: it is
+# calibrated against recorded gameplay (HUD speed vs TWA) in Phase 4. Until
+# then, a policy trained here is tuned to this guess, and the README says so.
+#
+# A typed schema lands with the environment itself in Phase 1; for now this
+# file is loaded with load_dict() and only has to parse.
+
+dt_s: 0.5                   # simulation timestep
+max_episode_steps: 2000
+
+wind:
+  mean_direction_deg: 0.0   # 0 = from the north, meteorological convention
+  mean_speed_kn: 10.0
+  # Slow oscillating shift: the tactical reason to favour one side of a beat.
+  shift_amplitude_deg: 12.0
+  shift_period_s: 120.0
+  # Gust cells drifting downwind, sampled as a field.
+  gust:
+    enabled: false
+    speed_delta_kn: 3.0
+    radius_m: 60.0
+    cell_count: 6
+
+boat:
+  # Polar: boat speed in knots as a function of true wind angle, interpolated
+  # between these points and mirrored for port/starboard.
+  polar:
+    twa_deg: [0, 30, 40, 50, 60, 75, 90, 110, 135, 150, 165, 180]
+    speed_kn: [0.0, 0.0, 4.6, 5.6, 6.1, 6.5, 6.8, 7.0, 6.6, 6.0, 5.2, 4.8]
+  no_go_zone_deg: 35.0      # below this TWA the boat stalls
+  turn_rate_deg_s: 25.0
+  manoeuvre:
+    duration_s: 4.0         # time the boat is "in" a tack/gybe
+    speed_loss_frac: 0.45   # fraction of speed lost, recovered afterwards
+
+course:
+  # Windward-leeward: start line, windward mark, leeward gate, finish.
+  start_line_width_m: 120.0
+  leg_length_m: 800.0
+  mark_rounding_radius_m: 20.0
+  laps: 1
+
+reward:
+  # Every term is documented in docs/LEARNING.md together with the failure
+  # mode it exists to prevent.
+  vmg_progress: 1.0
+  mark_rounding: 50.0
+  finish: 200.0
+  manoeuvre_penalty: -2.0
+  timestep_penalty: -0.05

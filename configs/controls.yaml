@@ -1,0 +1,54 @@
+# Game control bindings for Virtual Regatta Inshore (web version).
+#
+# Schema: src/regatta_rl/controls.py. Two actuation modes, written as the
+# enum member name:
+#   mode: KEY    -> press `key` (a Playwright key name) on the game page
+#   mode: CLICK  -> click `position: [x, y]`, normalised to [0, 1] of the
+#                   viewport, so a binding survives a window resize
+#
+# STATUS: the two arrow keys are the documented steering controls. The three
+# on-screen buttons are NOT yet measured — `position: null` is a placeholder,
+# filled in during Phase 3 from a real screenshot. Phase 5 refuses to send
+# input while any binding is still null (validate(require_resolved=True)).
+#
+# Only keys and viewport clicks appear here, by design: see docs/ETHICS.md.
+
+viewport:
+  width: 1280
+  height: 800
+
+# Pressed to stop autopilot instantly. Handled by the live loop; never sent
+# to the game page.
+kill_switch:
+  mode: KEY
+  key: Escape
+  note: "Local hotkey, Phase 5. Not a game control."
+
+controls:
+  steer_left:
+    mode: KEY
+    key: ArrowLeft
+    hold_ms: 120
+    note: "Documented in-game steering control."
+
+  steer_right:
+    mode: KEY
+    key: ArrowRight
+    hold_ms: 120
+    note: "Documented in-game steering control."
+
+  tack_gybe:
+    mode: CLICK
+    position: null
+    note: "On-screen button. Position UNVERIFIED — measure in Phase 3. If a
+      keyboard shortcut turns out to exist, switch this to mode: KEY."
+
+  flap_sails:
+    mode: CLICK
+    position: null
+    note: "On-screen button. Position UNVERIFIED — measure in Phase 3."
+
+  best_vmg:
+    mode: CLICK
+    position: null
+    note: "On-screen button. Position UNVERIFIED — measure in Phase 3."

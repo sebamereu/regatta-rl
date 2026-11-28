@@ -1,0 +1,33 @@
+# PPO hyperparameters — PHASE 2 PLACEHOLDER.
+#
+# Stable-Baselines3 defaults, written out explicitly so that every run is
+# reproducible from its config alone and so the diff when something is tuned
+# is visible in git. Tuned for real in Phase 2, on CPU/MPS.
+
+algo: PPO
+seed: 42
+device: auto              # "auto" picks MPS on Apple Silicon, else CPU
+total_timesteps: 1_000_000
+
+policy: MlpPolicy
+policy_kwargs:
+  net_arch: [64, 64]
+
+n_steps: 2048
+batch_size: 64
+n_epochs: 10
+gamma: 0.99               # discount: how far ahead the agent plans
+gae_lambda: 0.95          # bias/variance trade-off in advantage estimation
+clip_range: 0.2           # PPO's trust region — the "proximal" part
+ent_coef: 0.0             # entropy bonus: raise it if exploration collapses
+vf_coef: 0.5
+learning_rate: 3.0e-4
+max_grad_norm: 0.5
+
+eval:
+  n_episodes: 20
+  deterministic: true
+
+logging:
+  tensorboard_dir: runs/
+  checkpoint_every_steps: 50_000
