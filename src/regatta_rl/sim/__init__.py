@@ -9,8 +9,9 @@ millions of steps on a laptop CPU. It is built one component at a time:
   course: shifts and gusts. Also defines the coordinate conventions every
   other component follows.
 * :mod:`regatta_rl.sim.boat` — boat movement, steering, inertia, tacks and
-  gybes, and :class:`~regatta_rl.sim.boat.Action`, the seven actions.
+  gybes, flapping, the spinnaker and best VMG, and
+  :class:`~regatta_rl.sim.boat.Action`, the seven actions.
 
-Still to come in Phase 1: the flap/spinnaker/best-VMG actions, the race
-course, the Gymnasium environment that ties them together, and a renderer.
+Still to come in Phase 1: the race course, the Gymnasium environment that
+ties everything together, and a renderer.
 """

@@ -1,4 +1,4 @@
-"""Boat dynamics: how the boat moves, turns, and manoeuvres.
+"""Boat dynamics: how the boat moves, turns, manoeuvres, and trims its sails.
 
 This module also defines :class:`Action`, the seven things the agent can do.
 They are the game's controls one-for-one, and a test pins them to
@@ -7,48 +7,76 @@ game's control map cannot drift apart.
 
 How the boat moves (one call to :meth:`Boat.step`)
 --------------------------------------------------
-1. **Steering.** ``STEER_LEFT`` / ``STEER_RIGHT`` turn the heading by
-   ``turn_rate_deg_s * dt_s``. Left means anticlockwise on the compass.
-2. **Speed with inertia.** The polar says how fast the boat *would* go at its
-   current wind angle (the *target* speed). The boat does not jump there: it
-   closes the gap gradually, by ``1 - exp(-dt / tau)`` of it per step, with
-   ``tau = inertia_time_constant_s``. Exponential smoothing is exact for any
-   timestep, so changing ``dt_s`` does not change the physics.
+1. **The action.** Steering turns the heading by ``turn_rate_deg_s * dt_s``
+   (left means anticlockwise on the compass). The other actions are
+   described below.
+2. **Speed with inertia.** The active polar says how fast the boat *would* go
+   at its current wind angle (the *target* speed). The boat does not jump
+   there: it closes the gap gradually, by ``1 - exp(-dt / tau)`` of it per
+   step, with ``tau = inertia_time_constant_s``. Exponential smoothing is
+   exact for any timestep, so changing ``dt_s`` does not change the physics.
 3. **Position.** The boat moves ``speed * dt`` metres along its heading.
 
-Tacks and gybes
----------------
-``TACK_GYBE`` starts an automatic turn to the *mirrored* wind angle, like the
-game's red button: TWA +45 becomes -45. Upwind (``|TWA| <= 90``) the boat
-turns through the wind, a *tack*; downwind it turns through dead downwind, a
+While a tack or gybe is in progress the manoeuvre is in control: every action
+is ignored until it ends. Spinnaker hoist/drop timers keep running.
+
+Tacks and gybes (red button)
+----------------------------
+``TACK_GYBE`` starts an automatic turn to the *mirrored* wind angle: TWA +45
+becomes -45 (confirmed in play). Upwind (``|TWA| <= 90``) the boat turns
+through the wind, a *tack*; downwind it turns through dead downwind, a
 *gybe*. The turn takes ``manoeuvre.duration_s`` whatever its size.
 
-When the manoeuvre starts the boat loses ``manoeuvre.speed_loss_frac`` of its
-speed at once, holds that reduced speed through the turn, and recovers
-afterwards through normal inertia. While manoeuvring, steering and further
-tack/gybe presses are ignored.
+When it starts the boat loses ``manoeuvre.speed_loss_frac`` of its speed at
+once, holds that reduced speed through the turn, and recovers afterwards
+through inertia. That cost is why an agent should not tack on every small
+shift.
 
-That cost is the point: it is why an agent should not tack on every small
-shift, and it is what the reward's manoeuvre penalty (step 5) stands for.
+Flapping the sails (yellow button, held)
+----------------------------------------
+While ``FLAP_SAILS`` is chosen the sails are let out until they align with
+the wind and stop producing drive, so the target speed is zero and the boat
+coasts to a stop through inertia. In play the boat stops "after a few
+metres"; with the shipped inertia, a boat at 6 kn coasts about 8.5 m. Choose
+any other action and the sails draw again. Used to wait near the start line
+without crossing it early.
+
+The spinnaker (blue button)
+---------------------------
+``SPINNAKER`` hoists it, or drops it if it is up. Neither is instant: it takes
+``hoist_time_s`` to fill and ``drop_time_s`` to come down, and presses in the
+meantime are ignored. While it is up **or still coming down**, the boat
+sails on the spinnaker's own polar: faster with the wind behind the beam,
+much slower upwind. Dropping late therefore costs speed on the next leg,
+which is why players press it *before* the mark. A boat configured without a
+spinnaker ignores the action.
+
+Best VMG
+--------
+``BEST_VMG`` switches on an autopilot that steers toward the best-VMG angle
+on the current tack: the best upwind angle if ``|TWA| <= 90``, the best
+downwind angle otherwise, computed from whichever polar is active (so it
+keeps working with the spinnaker up, as in the game). It turns no faster
+than normal steering and follows wind shifts. Steering by hand switches it
+off, as in the game; a tack or gybe does not.
 
 Known simplifications (honest list)
 -----------------------------------
-* The speed loss is an instant drop, then a hold. A real boat slows through
-  the turn and accelerates out of it.
+* The tack/gybe speed loss is an instant drop, then a hold. A real boat slows
+  through the turn and accelerates out of it.
 * The mirrored angle is computed from the wind when the manoeuvre starts; a
   shift during the turn does not change where it ends.
 * No leeway (sideways drift) and no current: the boat goes where it points.
 * Turning outside a manoeuvre costs no speed.
-
-Status
-------
-Phase 1 step 3a. ``FLAP_SAILS``, ``SPINNAKER`` and ``BEST_VMG`` raise
-:class:`NotImplementedError` until step 3b models them.
+* The spinnaker switches polars instantly when it has filled; there is no
+  partial effect while hoisting.
+* Best VMG decides upwind or downwind from the current angle alone; it knows
+  nothing about where the next mark is.
 """
 
 import math
 from dataclasses import dataclass, field
-from enum import IntEnum
+from enum import Enum, IntEnum
 
 from regatta_rl.sim.polar import Polar, PolarConfig
 from regatta_rl.sim.wind import KNOT_IN_M_S, WindSample, true_wind_angle_deg
@@ -71,6 +99,15 @@ class Action(IntEnum):
     BEST_VMG = 6
 
 
+class SpinnakerState(Enum):
+    """Where the spinnaker is in its hoist/drop cycle."""
+
+    DOWN = "down"
+    HOISTING = "hoisting"
+    UP = "up"
+    DROPPING = "dropping"
+
+
 @dataclass
 class ManoeuvreConfig:
     """Tack/gybe settings, from ``sim.yaml -> boat.manoeuvre``.
@@ -85,21 +122,38 @@ class ManoeuvreConfig:
 
 
 @dataclass
+class SpinnakerConfig:
+    """Spinnaker settings, from ``sim.yaml -> boat.spinnaker``.
+
+    Attributes:
+        polar: The boat's polar while the spinnaker is up.
+        hoist_time_s: Time from pressing the button to the sail drawing.
+        drop_time_s: Time from pressing the button to the sail being down.
+    """
+
+    polar: PolarConfig
+    hoist_time_s: float = 4.0
+    drop_time_s: float = 4.0
+
+
+@dataclass
 class BoatConfig:
     """Boat settings, from ``sim.yaml -> boat``.
 
     Attributes:
-        polar: The polar diagram (see :mod:`regatta_rl.sim.polar`).
+        polar: The polar diagram without the spinnaker.
         turn_rate_deg_s: Steering rate while a steering action is held.
         inertia_time_constant_s: How quickly speed follows the polar's
             target (see the module docstring).
         manoeuvre: Tack/gybe settings.
+        spinnaker: Spinnaker settings, or ``None`` for a boat without one.
     """
 
     polar: PolarConfig
     turn_rate_deg_s: float = 25.0
     inertia_time_constant_s: float = 3.0
     manoeuvre: ManoeuvreConfig = field(default_factory=ManoeuvreConfig)
+    spinnaker: SpinnakerConfig | None = None
 
 
 @dataclass
@@ -112,7 +166,7 @@ class _Manoeuvre:
 
 
 class Boat:
-    """One boat: its position, heading and speed, and how they change.
+    """One boat: its position, heading, speed and sails, and how they change.
 
     Args:
         cfg: Boat settings.
@@ -136,11 +190,18 @@ class Boat:
         _validate(cfg)
         self.cfg = cfg
         self.polar = Polar(cfg.polar)
+        self.spinnaker_polar = Polar(cfg.spinnaker.polar) if cfg.spinnaker else None
         self.x_m = x_m
         self.y_m = y_m
         self.heading_deg = heading_deg % 360.0
         self.speed_kn = speed_kn
+        self.spinnaker_state = SpinnakerState.DOWN
+        self.best_vmg_on = False
+        self.flapping = False
+        self._spinnaker_timer_s = 0.0
         self._manoeuvre: _Manoeuvre | None = None
+
+    # --- state the observation (step 5) will read ---------------------------
 
     @property
     def is_manoeuvring(self) -> bool:
@@ -159,6 +220,23 @@ class Boat:
             return 0.0
         return max(0.0, self.cfg.manoeuvre.duration_s - self._manoeuvre.elapsed_s)
 
+    @property
+    def spinnaker_timer_s(self) -> float:
+        """Seconds until a hoist or drop completes; 0 when none is under way."""
+        return self._spinnaker_timer_s
+
+    @property
+    def spinnaker_drawing(self) -> bool:
+        """Whether the spinnaker polar applies: the sail is up or coming down."""
+        return self.spinnaker_state in (SpinnakerState.UP, SpinnakerState.DROPPING)
+
+    @property
+    def active_polar(self) -> Polar:
+        """The polar the boat is sailing on right now."""
+        if self.spinnaker_drawing and self.spinnaker_polar is not None:
+            return self.spinnaker_polar
+        return self.polar
+
     def twa_deg(self, wind: WindSample) -> float:
         """Signed true wind angle; positive is starboard tack.
 
@@ -170,6 +248,8 @@ class Boat:
         """
         return true_wind_angle_deg(self.heading_deg, wind.direction_deg)
 
+    # --- one timestep --------------------------------------------------------
+
     def step(self, action: Action, wind: WindSample, dt_s: float) -> None:
         """Advance the boat by one timestep.
 
@@ -177,39 +257,85 @@ class Boat:
             action: What the agent chose this step.
             wind: The wind at the boat's position, now.
             dt_s: Length of the timestep, in seconds.
-
-        Raises:
-            NotImplementedError: For ``FLAP_SAILS``, ``SPINNAKER`` and
-                ``BEST_VMG`` until Phase 1 step 3b.
         """
-        if action in (Action.FLAP_SAILS, Action.SPINNAKER, Action.BEST_VMG):
-            raise NotImplementedError(
-                f"{action.name} is modelled in Phase 1 step 3b, not yet"
-            )
-
+        self.flapping = False
         if self._manoeuvre is not None:
             self._continue_manoeuvre(dt_s)
+        elif action is Action.TACK_GYBE:
+            self._start_manoeuvre(wind)
+            self._continue_manoeuvre(dt_s)
         else:
-            if action is Action.TACK_GYBE:
-                self._start_manoeuvre(wind)
-                self._continue_manoeuvre(dt_s)
-            else:
-                self._steer(action, dt_s)
-                self._follow_polar(wind, dt_s)
-
+            self._apply(action, dt_s)
+            if self.best_vmg_on:
+                self._steer_to_best_vmg(wind, dt_s)
+            self._follow_polar(wind, dt_s)
+        self._tick_spinnaker(dt_s)
         self._move(dt_s)
 
-    def _steer(self, action: Action, dt_s: float) -> None:
+    def _apply(self, action: Action, dt_s: float) -> None:
+        """Apply any action other than a tack/gybe."""
         turn = self.cfg.turn_rate_deg_s * dt_s
         if action is Action.STEER_LEFT:
+            self.best_vmg_on = False
             self.heading_deg = (self.heading_deg - turn) % 360.0
         elif action is Action.STEER_RIGHT:
+            self.best_vmg_on = False
             self.heading_deg = (self.heading_deg + turn) % 360.0
+        elif action is Action.FLAP_SAILS:
+            self.flapping = True
+        elif action is Action.SPINNAKER:
+            self._press_spinnaker()
+        elif action is Action.BEST_VMG:
+            self.best_vmg_on = True
 
     def _follow_polar(self, wind: WindSample, dt_s: float) -> None:
-        target = self.polar.boat_speed(self.twa_deg(wind), wind.speed_kn)
+        if self.flapping:
+            target = 0.0  # sails aligned with the wind: no drive
+        else:
+            target = self.active_polar.boat_speed(self.twa_deg(wind), wind.speed_kn)
         blend = 1.0 - math.exp(-dt_s / self.cfg.inertia_time_constant_s)
         self.speed_kn += (target - self.speed_kn) * blend
+
+    def _steer_to_best_vmg(self, wind: WindSample, dt_s: float) -> None:
+        twa = self.twa_deg(wind)
+        best = self.active_polar.optimal_vmg(wind.speed_kn)
+        target_abs = best.upwind_twa_deg if abs(twa) <= 90.0 else best.downwind_twa_deg
+        target_twa = math.copysign(target_abs, twa)  # stay on the same tack
+        target_heading = wind.direction_deg - target_twa
+        error = (target_heading - self.heading_deg + 180.0) % 360.0 - 180.0
+        max_turn = self.cfg.turn_rate_deg_s * dt_s
+        turn = max(-max_turn, min(max_turn, error))
+        self.heading_deg = (self.heading_deg + turn) % 360.0
+
+    # --- the spinnaker -------------------------------------------------------
+
+    def _press_spinnaker(self) -> None:
+        spin = self.cfg.spinnaker
+        if spin is None:
+            return  # this boat has no spinnaker
+        if self.spinnaker_state is SpinnakerState.DOWN:
+            self.spinnaker_state = SpinnakerState.HOISTING
+            self._spinnaker_timer_s = spin.hoist_time_s
+        elif self.spinnaker_state is SpinnakerState.UP:
+            self.spinnaker_state = SpinnakerState.DROPPING
+            self._spinnaker_timer_s = spin.drop_time_s
+        # HOISTING / DROPPING: already under way, the press is ignored.
+        self._tick_spinnaker(0.0)  # a zero-time hoist or drop completes now
+
+    def _tick_spinnaker(self, dt_s: float) -> None:
+        if self.spinnaker_state not in (
+            SpinnakerState.HOISTING,
+            SpinnakerState.DROPPING,
+        ):
+            return
+        self._spinnaker_timer_s = max(0.0, self._spinnaker_timer_s - dt_s)
+        if self._spinnaker_timer_s == 0.0:
+            if self.spinnaker_state is SpinnakerState.HOISTING:
+                self.spinnaker_state = SpinnakerState.UP
+            else:
+                self.spinnaker_state = SpinnakerState.DOWN
+
+    # --- tacks and gybes -----------------------------------------------------
 
     def _start_manoeuvre(self, wind: WindSample) -> None:
         twa = self.twa_deg(wind)
@@ -256,3 +382,13 @@ def _validate(cfg: BoatConfig) -> None:
             f"manoeuvre.speed_loss_frac must be in [0, 1), "
             f"got {cfg.manoeuvre.speed_loss_frac}"
         )
+    spin = cfg.spinnaker
+    if spin is not None:
+        if spin.hoist_time_s < 0.0:
+            raise ValueError(
+                f"spinnaker.hoist_time_s must be >= 0, got {spin.hoist_time_s}"
+            )
+        if spin.drop_time_s < 0.0:
+            raise ValueError(
+                f"spinnaker.drop_time_s must be >= 0, got {spin.drop_time_s}"
+            )

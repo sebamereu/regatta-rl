@@ -6,7 +6,14 @@ import pytest
 
 from regatta_rl.config import as_structured, load_dict
 from regatta_rl.controls import REQUIRED_ACTIONS
-from regatta_rl.sim.boat import Action, Boat, BoatConfig, ManoeuvreConfig
+from regatta_rl.sim.boat import (
+    Action,
+    Boat,
+    BoatConfig,
+    ManoeuvreConfig,
+    SpinnakerConfig,
+    SpinnakerState,
+)
 from regatta_rl.sim.polar import PolarConfig
 from regatta_rl.sim.wind import KNOT_IN_M_S, WindSample
 
@@ -15,6 +22,11 @@ from regatta_rl.sim.wind import KNOT_IN_M_S, WindSample
 POLAR = PolarConfig(
     twa_deg=[0, 35, 40, 50, 60, 75, 90, 110, 135, 150, 165, 180],
     speed_kn=[0.0, 0.0, 4.6, 5.6, 6.1, 6.5, 6.8, 7.0, 6.6, 6.0, 5.2, 4.8],
+)
+# The spinnaker's polar: much slower upwind, faster with the wind aft.
+SPIN_POLAR = PolarConfig(
+    twa_deg=[0, 35, 40, 50, 60, 75, 90, 110, 135, 150, 165, 180],
+    speed_kn=[0.0, 0.0, 1.8, 2.2, 2.6, 4.5, 6.6, 8.0, 8.4, 7.8, 6.8, 6.2],
 )
 NORTHERLY = WindSample(direction_deg=0.0, speed_kn=10.0)
 EASTERLY = WindSample(direction_deg=90.0, speed_kn=10.0)
@@ -41,6 +53,32 @@ def _boat(heading: float, speed: float = 0.0) -> Boat:
     return Boat(BoatConfig(polar=POLAR), heading_deg=heading, speed_kn=speed)
 
 
+def _spin_boat(heading: float, speed: float = 0.0, hoist_s: float = 4.0) -> Boat:
+    spinnaker = SpinnakerConfig(polar=SPIN_POLAR, hoist_time_s=hoist_s, drop_time_s=4.0)
+    cfg = BoatConfig(polar=POLAR, spinnaker=spinnaker)
+    return Boat(cfg, heading_deg=heading, speed_kn=speed)
+
+
+def _hoisted(heading: float, speed: float = 0.0) -> Boat:
+    """A spinnaker boat with the spinnaker already up and drawing."""
+    boat = _spin_boat(heading, speed, hoist_s=0.0)
+    boat.step(Action.SPINNAKER, NORTHERLY, DT)
+    assert _spin_state(boat) is SpinnakerState.UP
+    boat.speed_kn = speed
+    return boat
+
+
+# Read changing state through a call. After `assert boat.x is A`, mypy assumes
+# boat.x stays A even across boat.step() (a known mypy limitation), and would
+# flag a later `assert boat.x is B` as impossible. A function call resets that.
+def _spin_state(boat: Boat) -> SpinnakerState:
+    return boat.spinnaker_state
+
+
+def _vmg_on(boat: Boat) -> bool:
+    return boat.best_vmg_on
+
+
 def _run(boat: Boat, action: Action, steps: int, wind: WindSample = NORTHERLY) -> None:
     for _ in range(steps):
         boat.step(action, wind, DT)
@@ -50,7 +88,21 @@ def _run(boat: Boat, action: Action, steps: int, wind: WindSample = NORTHERLY) -
 
 
 def test_the_boat_in_sim_yaml_loads_and_validates() -> None:
-    Boat(as_structured(load_dict("sim").boat, BoatConfig))
+    boat = Boat(as_structured(load_dict("sim").boat, BoatConfig))
+    assert boat.spinnaker_polar is not None
+
+
+def test_with_the_shipped_polars_the_spinnaker_pays_from_about_93_deg() -> None:
+    # Keeps the comment in sim.yaml honest if either polar is retuned.
+    boat = Boat(as_structured(load_dict("sim").boat, BoatConfig))
+    assert boat.spinnaker_polar is not None
+    angles = [a / 10 for a in range(400, 1801)]
+    crossover = next(
+        a
+        for a in angles
+        if boat.spinnaker_polar.boat_speed(a, 10.0) > boat.polar.boat_speed(a, 10.0)
+    )
+    assert 92.0 <= crossover <= 95.0
 
 
 def test_actions_match_the_game_control_map_one_for_one() -> None:
@@ -236,17 +288,203 @@ def test_a_gybe_turns_through_dead_downwind_not_through_the_wind() -> None:
     assert boat.heading_deg == pytest.approx(180.0)  # wind straight behind
 
 
-# --- not modelled yet ---------------------------------------------------------
+# --- flapping the sails ------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "action", [Action.FLAP_SAILS, Action.SPINNAKER, Action.BEST_VMG]
-)
-def test_step_3b_actions_are_not_silently_ignored(action: Action) -> None:
-    # Until step 3b models them, these must fail loudly rather than behave like
-    # NOTHING. Step 3b replaces this test with real behaviour tests.
-    with pytest.raises(NotImplementedError, match="step 3b"):
-        _boat(heading=90.0).step(action, NORTHERLY, DT)
+def test_flapping_stops_the_boat_within_a_few_metres() -> None:
+    # From play: "the boat stops after a few metres".
+    boat = _boat(heading=90.0, speed=6.0)
+    _run(boat, Action.FLAP_SAILS, steps=60)
+    assert boat.speed_kn < 0.01
+    assert 5.0 < math.hypot(boat.x_m, boat.y_m) < 10.0
+
+
+def test_the_sails_draw_again_when_flapping_stops() -> None:
+    boat = _boat(heading=90.0, speed=6.8)
+    _run(boat, Action.FLAP_SAILS, steps=40)
+    _run(boat, Action.NOTHING, steps=60)
+    assert boat.speed_kn == pytest.approx(6.8, abs=1e-2)
+
+
+def test_flapping_does_not_change_the_heading() -> None:
+    boat = _boat(heading=90.0, speed=6.8)
+    _run(boat, Action.FLAP_SAILS, steps=10)
+    assert boat.heading_deg == pytest.approx(90.0)
+
+
+def test_flapping_lasts_only_while_the_button_is_held() -> None:
+    boat = _boat(heading=90.0, speed=6.8)
+    boat.step(Action.FLAP_SAILS, NORTHERLY, DT)
+    assert boat.flapping
+    boat.step(Action.NOTHING, NORTHERLY, DT)
+    assert not boat.flapping
+
+
+def test_flapping_mid_tack_is_ignored() -> None:
+    boat = _boat(heading=STARBOARD_UPWIND, speed=5.1)
+    boat.step(Action.TACK_GYBE, NORTHERLY, DT)
+    boat.step(Action.FLAP_SAILS, NORTHERLY, DT)
+    assert not boat.flapping
+    assert boat.speed_kn == pytest.approx(5.1 * 0.55)
+
+
+# --- the spinnaker -----------------------------------------------------------
+
+
+def test_the_spinnaker_takes_its_hoist_time_to_fill() -> None:
+    boat = _spin_boat(heading=STARBOARD_DOWNWIND, speed=6.0)
+    boat.step(Action.SPINNAKER, NORTHERLY, DT)
+    assert _spin_state(boat) is SpinnakerState.HOISTING
+    _run(boat, Action.NOTHING, steps=6)  # 3.5 s after the press
+    assert _spin_state(boat) is SpinnakerState.HOISTING
+    assert boat.spinnaker_timer_s == pytest.approx(0.5)
+    _run(boat, Action.NOTHING, steps=1)  # 4.0 s
+    assert _spin_state(boat) is SpinnakerState.UP
+    assert boat.spinnaker_timer_s == 0.0
+
+
+def test_pressing_again_drops_it_and_that_takes_time_too() -> None:
+    boat = _hoisted(heading=STARBOARD_DOWNWIND, speed=7.8)
+    boat.step(Action.SPINNAKER, NORTHERLY, DT)
+    assert _spin_state(boat) is SpinnakerState.DROPPING
+    _run(boat, Action.NOTHING, steps=7)
+    assert _spin_state(boat) is SpinnakerState.DOWN
+
+
+def test_presses_during_a_hoist_are_ignored() -> None:
+    boat = _spin_boat(heading=STARBOARD_DOWNWIND, speed=6.0)
+    boat.step(Action.SPINNAKER, NORTHERLY, DT)
+    _run(boat, Action.SPINNAKER, steps=3)  # impatient presses: no effect
+    assert _spin_state(boat) is SpinnakerState.HOISTING
+    _run(boat, Action.NOTHING, steps=4)
+    assert _spin_state(boat) is SpinnakerState.UP  # on the original schedule
+
+
+def test_the_spinnaker_only_pulls_once_it_has_filled() -> None:
+    boat = _spin_boat(heading=STARBOARD_DOWNWIND, speed=6.0)  # 6.0 = main polar
+    boat.step(Action.SPINNAKER, NORTHERLY, DT)
+    _run(boat, Action.NOTHING, steps=6)
+    assert boat.speed_kn == pytest.approx(6.0)  # still hoisting: no gain yet
+    _run(boat, Action.NOTHING, steps=1 + 60)
+    assert boat.speed_kn == pytest.approx(7.8, abs=1e-2)  # spinnaker polar
+
+
+def test_the_spinnaker_still_pulls_while_coming_down() -> None:
+    # Why players drop it before the mark, not at it.
+    boat = _hoisted(heading=STARBOARD_DOWNWIND, speed=7.8)
+    boat.step(Action.SPINNAKER, NORTHERLY, DT)
+    assert _spin_state(boat) is SpinnakerState.DROPPING
+    assert boat.active_polar is boat.spinnaker_polar
+
+
+def test_the_spinnaker_is_faster_downwind() -> None:
+    plain, spin = _boat(STARBOARD_DOWNWIND), _hoisted(STARBOARD_DOWNWIND)
+    _run(plain, Action.NOTHING, steps=60)
+    _run(spin, Action.NOTHING, steps=60)
+    assert spin.speed_kn > plain.speed_kn * 1.2
+
+
+def test_the_spinnaker_is_much_slower_upwind() -> None:
+    # The player's report: with the spinnaker up upwind, the boat slows a lot.
+    plain, spin = _boat(STARBOARD_UPWIND), _hoisted(STARBOARD_UPWIND)
+    _run(plain, Action.NOTHING, steps=60)
+    _run(spin, Action.NOTHING, steps=60)
+    assert spin.speed_kn < plain.speed_kn * 0.5
+
+
+def test_the_hoist_keeps_going_through_a_gybe() -> None:
+    boat = _spin_boat(heading=STARBOARD_DOWNWIND, speed=6.0)
+    boat.step(Action.SPINNAKER, NORTHERLY, DT)  # step 1: hoist (4 s = 8 steps)
+    boat.step(Action.TACK_GYBE, NORTHERLY, DT)  # step 2: gybe (steps 2 to 9)
+    _run(boat, Action.NOTHING, steps=6)  # step 8: the hoist is done...
+    assert _spin_state(boat) is SpinnakerState.UP
+    assert boat.is_manoeuvring  # ...in the middle of the gybe
+    _run(boat, Action.NOTHING, steps=1)  # step 9: the gybe is done too
+    assert not boat.is_manoeuvring
+
+
+def test_a_boat_without_a_spinnaker_ignores_the_button() -> None:
+    boat = _boat(heading=STARBOARD_DOWNWIND, speed=6.0)
+    _run(boat, Action.SPINNAKER, steps=20)
+    assert _spin_state(boat) is SpinnakerState.DOWN
+    assert boat.speed_kn == pytest.approx(6.0)
+
+
+# --- best VMG ----------------------------------------------------------------
+
+
+def test_best_vmg_steers_to_the_best_upwind_angle() -> None:
+    boat = _boat(heading=300.0, speed=6.1)  # starboard, TWA +60: too low
+    best = boat.polar.optimal_vmg(10.0).upwind_twa_deg
+    boat.step(Action.BEST_VMG, NORTHERLY, DT)
+    _run(boat, Action.NOTHING, steps=10)
+    assert boat.twa_deg(NORTHERLY) == pytest.approx(best)
+
+
+def test_best_vmg_stays_on_the_same_tack() -> None:
+    boat = _boat(heading=60.0, speed=6.1)  # port, TWA -60
+    best = boat.polar.optimal_vmg(10.0).upwind_twa_deg
+    boat.step(Action.BEST_VMG, NORTHERLY, DT)
+    _run(boat, Action.NOTHING, steps=10)
+    assert boat.twa_deg(NORTHERLY) == pytest.approx(-best)
+
+
+def test_best_vmg_steers_to_the_best_downwind_angle() -> None:
+    boat = _boat(heading=240.0, speed=6.8)  # starboard, TWA +120
+    best = boat.polar.optimal_vmg(10.0).downwind_twa_deg
+    boat.step(Action.BEST_VMG, NORTHERLY, DT)
+    _run(boat, Action.NOTHING, steps=10)
+    assert boat.twa_deg(NORTHERLY) == pytest.approx(best)
+
+
+def test_best_vmg_turns_no_faster_than_normal_steering() -> None:
+    boat = _boat(heading=270.0, speed=6.8)  # TWA +90: a long way from 47
+    boat.step(Action.BEST_VMG, NORTHERLY, DT)
+    assert boat.heading_deg == pytest.approx(282.5)  # one 12.5 deg step
+
+
+def test_best_vmg_uses_the_spinnaker_polar_when_it_is_up() -> None:
+    # In the game, best VMG keeps working with the spinnaker up.
+    boat = _hoisted(heading=240.0, speed=8.0)
+    assert boat.spinnaker_polar is not None
+    spin_best = boat.spinnaker_polar.optimal_vmg(10.0).downwind_twa_deg
+    plain_best = boat.polar.optimal_vmg(10.0).downwind_twa_deg
+    assert spin_best != pytest.approx(plain_best, abs=0.5)  # the test means something
+    boat.step(Action.BEST_VMG, NORTHERLY, DT)
+    _run(boat, Action.NOTHING, steps=10)
+    assert boat.twa_deg(NORTHERLY) == pytest.approx(spin_best)
+
+
+def test_best_vmg_follows_a_wind_shift() -> None:
+    boat = _boat(heading=300.0, speed=6.1)
+    best = boat.polar.optimal_vmg(10.0).upwind_twa_deg
+    boat.step(Action.BEST_VMG, NORTHERLY, DT)
+    _run(boat, Action.NOTHING, steps=10)
+    shifted = WindSample(direction_deg=10.0, speed_kn=10.0)
+    _run(boat, Action.NOTHING, steps=5, wind=shifted)
+    assert boat.twa_deg(shifted) == pytest.approx(best)
+
+
+def test_steering_by_hand_switches_best_vmg_off() -> None:
+    boat = _boat(heading=300.0, speed=6.1)
+    boat.step(Action.BEST_VMG, NORTHERLY, DT)
+    assert _vmg_on(boat)
+    boat.step(Action.STEER_LEFT, NORTHERLY, DT)
+    assert not _vmg_on(boat)
+    heading = boat.heading_deg
+    _run(boat, Action.NOTHING, steps=5)
+    assert boat.heading_deg == pytest.approx(heading)  # nobody is steering now
+
+
+def test_best_vmg_stays_on_through_a_tack() -> None:
+    boat = _boat(heading=300.0, speed=6.1)
+    best = boat.polar.optimal_vmg(10.0).upwind_twa_deg
+    boat.step(Action.BEST_VMG, NORTHERLY, DT)
+    _run(boat, Action.NOTHING, steps=10)
+    boat.step(Action.TACK_GYBE, NORTHERLY, DT)
+    _run(boat, Action.NOTHING, steps=7 + 4)
+    assert _vmg_on(boat)
+    assert boat.twa_deg(NORTHERLY) == pytest.approx(-best)
 
 
 # --- rejecting bad settings --------------------------------------------------
@@ -264,6 +502,19 @@ def test_step_3b_actions_are_not_silently_ignored(action: Action) -> None:
         (
             BoatConfig(polar=POLAR, manoeuvre=ManoeuvreConfig(speed_loss_frac=1.0)),
             r"speed_loss_frac must be in \[0, 1\)",
+        ),
+        (
+            BoatConfig(
+                polar=POLAR,
+                spinnaker=SpinnakerConfig(polar=SPIN_POLAR, hoist_time_s=-1),
+            ),
+            "hoist_time_s must be >= 0",
+        ),
+        (
+            BoatConfig(
+                polar=POLAR, spinnaker=SpinnakerConfig(polar=SPIN_POLAR, drop_time_s=-1)
+            ),
+            "drop_time_s must be >= 0",
         ),
     ],
 )
