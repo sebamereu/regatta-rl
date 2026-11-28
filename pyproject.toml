@@ -107,6 +107,7 @@ select = [
 ignore = [
     "D203",  # conflicts with D211 (blank line before class docstring)
     "D213",  # conflicts with D212 (multi-line summary position)
+    "D107",  # Google style documents constructor args in the class docstring
 ]
 
 [tool.ruff.lint.pydocstyle]

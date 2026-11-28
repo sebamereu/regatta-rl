@@ -26,11 +26,18 @@ wind:
 
 boat:
   # Polar: boat speed in knots as a function of true wind angle, interpolated
-  # between these points and mirrored for port/starboard.
+  # between these points and mirrored for port/starboard. Schema and the
+  # rules it is checked against: src/regatta_rl/sim/polar.py.
   polar:
-    twa_deg: [0, 30, 40, 50, 60, 75, 90, 110, 135, 150, 165, 180]
+    # Speeds are at reference_tws_kn. The table must read 0 kn at the no-go
+    # boundary (here 35 deg), so the speed curve has no jump there.
+    twa_deg: [0, 35, 40, 50, 60, 75, 90, 110, 135, 150, 165, 180]
     speed_kn: [0.0, 0.0, 4.6, 5.6, 6.1, 6.5, 6.8, 7.0, 6.6, 6.0, 5.2, 4.8]
-  no_go_zone_deg: 35.0      # below this TWA the boat stalls
+    no_go_zone_deg: 35.0    # closer to the wind than this, the boat stalls
+    # Other wind speeds: speed scales by (tws / reference_tws_kn) ** tws_exponent.
+    # A GUESS, not measured: Phase 4 replaces it with real data from the game.
+    reference_tws_kn: 10.0
+    tws_exponent: 0.5
   turn_rate_deg_s: 25.0
   manoeuvre:
     duration_s: 4.0         # time the boat is "in" a tack/gybe
