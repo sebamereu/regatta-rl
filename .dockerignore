@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+.mypy_cache
+.ruff_cache
+.pytest_cache
+__pycache__
+data
+datasets
+recordings
+runs
+outputs
+checkpoints
+docs
+*.md
+!README.md
