@@ -1,15 +1,27 @@
-# Sailing simulator configuration — PHASE 1 PLACEHOLDER.
+# Sailing simulator configuration.
 #
 # These values are a plausible starting point, NOT Virtual Regatta Inshore's
 # real numbers. The polar diagram in particular is hand-written: it is
 # calibrated against recorded gameplay (HUD speed vs TWA) in Phase 4. Until
 # then, a policy trained here is tuned to this guess, and the README says so.
 #
-# A typed schema lands with the environment itself in Phase 1; for now this
-# file is loaded with load_dict() and only has to parse.
+# The whole file is validated against SimConfig (src/regatta_rl/sim/env.py):
+# a misspelt or unknown key is an error, not a silently ignored line.
 
 dt_s: 0.5                   # simulation timestep
-max_episode_steps: 2000
+max_episode_steps: 2000     # 1000 s; a clean race takes roughly 750 s
+
+episode:
+  # Each episode's boat starts at rest, behind the start line, at a random
+  # distance from it and a random point along it, on a beam reach on a random
+  # tack, give or take start_heading_noise_deg. Randomising this stops the
+  # agent from memorising one start.
+  start_behind_min_m: 50.0
+  start_behind_max_m: 150.0
+  start_heading_noise_deg: 30.0
+  # Further than this from the course centre ends the episode: the boat is
+  # lost, and nothing useful is left to learn from it.
+  out_of_bounds_m: 1200.0
 
 wind:
   # Schema and conventions: src/regatta_rl/sim/wind.py.

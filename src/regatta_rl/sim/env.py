@@ -1,0 +1,429 @@
+"""The Gymnasium environment: the simulator as a reinforcement learning problem.
+
+Reinforcement learning frames a task as a **Markov Decision Process (MDP)**:
+at every step the agent sees an *observation*, picks an *action*, and the
+environment answers with a *reward* and the next observation. This module
+is where the sailing simulator gets that shape, through the standard
+Gymnasium API (``reset()`` and ``step()``), so any RL library can train on it.
+
+How each part of the MDP maps to the code:
+
+* **State**: everything in :class:`RegattaEnv` — the boat
+  (:class:`~regatta_rl.sim.boat.Boat`), the wind
+  (:class:`~regatta_rl.sim.wind.WindField`), the race
+  (:class:`~regatta_rl.sim.course.RaceTracker`), and the clock.
+* **Observation**: the part of the state the agent is shown, a vector of
+  floats described by :data:`OBSERVATION` (below).
+* **Action**: one of the seven :class:`~regatta_rl.sim.boat.Action` values,
+  as a ``Discrete(7)`` space.
+* **Transition**: :meth:`RegattaEnv.step` advances everything by ``dt_s``.
+* **Reward**: Phase 1 step 5b. Until then :meth:`RegattaEnv.step` returns 0.
+
+The observation, and the rule that shapes it
+--------------------------------------------
+In Phase 4 the same observation has to be built from **screenshots of the
+real game**. So it contains only what the game shows on screen (wind angle,
+speeds, the marks, the countdown, the spinnaker, the best-VMG button), and
+only **relative** quantities: "the mark is 30 deg to my left and 500 m
+away", never "I am at x = 213 m". An absolute position is not on screen, so
+a policy that depended on one would fail in the real game.
+
+The same rule explains why there is no compass *heading* in the vector even
+though the game shows it: heading relative to the wind (TWA) and to the mark
+(target bearing) carries the same information without tying the policy to
+which way this particular course happens to point. A test checks the
+result: rotate the whole course and the wind by 90 deg and the observations
+do not change.
+
+Angles are given as a sine and a cosine rather than in degrees, because
+-179 deg and +179 deg are nearly the same direction but very different
+numbers, and a neural network would have to learn that wrap-around for
+itself. Everything is scaled to roughly ``[-1, 1]``, which neural networks
+train on far more easily than on raw metres and knots. The scales
+(:data:`SPEED_SCALE_KN` and friends) are part of the observation's
+definition: Phase 4 must use the same ones.
+
+When an episode ends
+--------------------
+Gymnasium separates two ways an episode can stop, and RL algorithms treat
+them differently:
+
+* **terminated**: the task itself is over: the boat **finished**, or went
+  **out of bounds**. Nothing comes after this state, so its future value is
+  zero.
+* **truncated**: the episode was cut off by the time limit
+  (``max_episode_steps``) while the race was still on. The boat could have
+  kept going, so an algorithm should still estimate what would have come
+  next, rather than treat the cut-off as an ending. Mixing the two up is a
+  classic, quiet RL bug.
+
+Known limitations
+-----------------
+* Features are clipped to their bounds, so beyond them the agent loses
+  resolution: ``start_line_side`` saturates 200 m from the line, for
+  example. ``target_distance`` still grows, which keeps the boat findable.
+
+Not yet modelled
+----------------
+Other boats. The project plan adds scripted opponents in Phase 2's last
+curriculum stage, with "nearby boats" in the observation; adding them will
+change the observation's size, which means retraining from scratch.
+"""
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, SupportsFloat
+
+import gymnasium as gym
+import numpy as np
+from numpy.typing import NDArray
+
+from regatta_rl.config import load_structured
+from regatta_rl.sim.boat import Action, Boat, BoatConfig, SpinnakerState
+from regatta_rl.sim.course import (
+    Course,
+    CourseConfig,
+    LegKind,
+    RaceEvent,
+    RaceStatus,
+    RaceTracker,
+    bearing_and_distance,
+    layline_distances_m,
+)
+from regatta_rl.sim.wind import WindConfig, WindField
+
+#: Boat speed and VMG are divided by this (knots).
+SPEED_SCALE_KN = 10.0
+#: Wind speed is divided by this (knots).
+WIND_SCALE_KN = 20.0
+#: The wind's shift from the course axis is divided by this (degrees).
+SHIFT_SCALE_DEG = 45.0
+#: Distances near the start line are divided by this (metres).
+LINE_SCALE_M = 100.0
+
+#: The observation vector, in order: ``(name, low, high)``. Phase 4 must
+#: rebuild exactly this vector from screenshots of the game.
+OBSERVATION: tuple[tuple[str, float, float], ...] = (
+    # The boat against the wind. Sine: which tack (+ starboard). Cosine:
+    # upwind (+) or downwind (-).
+    ("twa_sin", -1.0, 1.0),
+    ("twa_cos", -1.0, 1.0),
+    ("boat_speed", 0.0, 2.0),  # / SPEED_SCALE_KN
+    ("vmg_to_target", -2.0, 2.0),  # speed toward the next target / SPEED_SCALE_KN
+    ("wind_speed", 0.0, 2.0),  # / WIND_SCALE_KN
+    # The current wind direction minus the course axis (the mean wind). The
+    # tactical signal: is this a lift or a header? / SHIFT_SCALE_DEG
+    ("wind_shift", -1.0, 1.0),
+    # Where the next target is, relative to the bow. Before the start the
+    # target is the start line's centre, then each mark, then the finish.
+    ("target_bearing_sin", -1.0, 1.0),
+    ("target_bearing_cos", -1.0, 1.0),
+    ("target_distance", 0.0, 2.0),  # / leg_length_m
+    # Signed distance to each layline of the current leg's target (the first
+    # mark before the start): + inside, 0 on it, - overstood. / leg_length_m
+    ("layline_starboard", -2.0, 2.0),
+    ("layline_port", -2.0, 2.0),
+    # The start: which side of the line (+ course side), where along it
+    # (+ committee boat end), and the countdown.
+    ("start_line_side", -2.0, 2.0),  # / LINE_SCALE_M
+    ("start_line_along", -2.0, 2.0),  # / half the line's width
+    ("time_to_start", 0.0, 1.0),  # / prestart_s; 0 once the signal has gone
+    # Where the boat is in the race (one-hot; all zero once finished).
+    ("status_prestart", 0.0, 1.0),
+    ("status_ocs", 0.0, 1.0),
+    ("status_starting", 0.0, 1.0),
+    ("status_racing", 0.0, 1.0),
+    ("leg_upwind", 0.0, 1.0),  # 1 on an upwind leg (and before the start)
+    # Hidden-from-position state that makes the observation Markov.
+    ("manoeuvre_remaining", 0.0, 1.0),  # / manoeuvre.duration_s
+    ("spinnaker_down", 0.0, 1.0),
+    ("spinnaker_hoisting", 0.0, 1.0),
+    ("spinnaker_up", 0.0, 1.0),
+    ("spinnaker_dropping", 0.0, 1.0),
+    ("spinnaker_timer", 0.0, 1.0),  # / the longer of hoist and drop time
+    ("best_vmg_on", 0.0, 1.0),
+)
+
+#: The observation's feature names, in order.
+OBS_NAMES: tuple[str, ...] = tuple(name for name, _, _ in OBSERVATION)
+
+
+@dataclass
+class EpisodeConfig:
+    """How each episode begins and when it is abandoned (``sim.yaml -> episode``).
+
+    Attributes:
+        start_behind_min_m: Closest start position to the line.
+        start_behind_max_m: Furthest start position from the line.
+        start_heading_noise_deg: Random offset from a beam reach.
+        out_of_bounds_m: Distance from the course centre that ends an episode.
+    """
+
+    start_behind_min_m: float = 50.0
+    start_behind_max_m: float = 150.0
+    start_heading_noise_deg: float = 30.0
+    out_of_bounds_m: float = 1200.0
+
+
+@dataclass
+class RewardConfig:
+    """Reward weights (``sim.yaml -> reward``). Used from Phase 1 step 5b.
+
+    Attributes:
+        vmg_progress: Per metre of progress toward the next target.
+        mark_rounding: Bonus for rounding a mark.
+        finish: Bonus for finishing.
+        manoeuvre_penalty: Cost of each tack or gybe.
+        timestep_penalty: Cost of each step, i.e. of time passing.
+    """
+
+    vmg_progress: float = 1.0
+    mark_rounding: float = 50.0
+    finish: float = 200.0
+    manoeuvre_penalty: float = -2.0
+    timestep_penalty: float = -0.05
+
+
+@dataclass
+class SimConfig:
+    """The whole of ``sim.yaml``, validated.
+
+    Attributes:
+        boat: Boat settings.
+        dt_s: Length of one timestep, in seconds.
+        max_episode_steps: Steps before an episode is truncated.
+        episode: Start positions and bounds.
+        wind: Wind settings.
+        course: Course settings.
+        reward: Reward weights.
+    """
+
+    boat: BoatConfig
+    dt_s: float = 0.5
+    max_episode_steps: int = 2000
+    episode: EpisodeConfig = field(default_factory=EpisodeConfig)
+    wind: WindConfig = field(default_factory=WindConfig)
+    course: CourseConfig = field(default_factory=CourseConfig)
+    reward: RewardConfig = field(default_factory=RewardConfig)
+
+
+def load_sim_config(name: str = "sim", overrides: tuple[str, ...] = ()) -> SimConfig:
+    """Load and validate ``configs/sim.yaml`` (or another file of the same shape).
+
+    Args:
+        name: Config name or path.
+        overrides: Dotted-path assignments, e.g. ``("wind.gust.enabled=true",)``.
+
+    Returns:
+        The validated configuration.
+    """
+    return load_structured(name, SimConfig, overrides)
+
+
+class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
+    """One boat racing a windward-leeward course, as a Gymnasium environment.
+
+    Args:
+        config: Simulator settings; ``configs/sim.yaml`` if omitted.
+
+    Raises:
+        ValueError: If a setting is out of range.
+    """
+
+    metadata: dict[str, Any] = {"render_modes": []}  # noqa: RUF012 (Gymnasium API)
+
+    def __init__(self, config: SimConfig | None = None) -> None:
+        self.cfg = config if config is not None else load_sim_config()
+        _validate(self.cfg)
+        self._low = np.array([lo for _, lo, _ in OBSERVATION], dtype=np.float32)
+        self._high = np.array([hi for _, _, hi in OBSERVATION], dtype=np.float32)
+        self.observation_space = gym.spaces.Box(self._low, self._high, dtype=np.float32)
+        self.action_space = gym.spaces.Discrete(len(Action))
+        # The course depends only on the mean wind, so it is the same every
+        # episode; everything random is rebuilt in reset().
+        self.course = Course(self.cfg.course, self.cfg.wind.mean_direction_deg)
+        self._new_episode(np.random.default_rng(0))
+
+    # --- the Gymnasium API ---------------------------------------------------
+
+    def reset(
+        self, *, seed: int | None = None, options: dict[str, Any] | None = None
+    ) -> tuple[NDArray[np.float32], dict[str, Any]]:
+        """Start a new episode.
+
+        Args:
+            seed: Seeds the episode's randomness (wind phase, gusts, start
+                position). The same seed always gives the same episode.
+            options: Passed on to Gymnasium; this environment uses none.
+
+        Returns:
+            The first observation, and an info dict.
+        """
+        super().reset(seed=seed, options=options)
+        self._new_episode(self.np_random)
+        return self._observe(), self._info([], out_of_bounds=False)
+
+    def step(
+        self, action: np.int64 | int
+    ) -> tuple[NDArray[np.float32], SupportsFloat, bool, bool, dict[str, Any]]:
+        """Advance the race by one timestep.
+
+        Args:
+            action: An :class:`~regatta_rl.sim.boat.Action` value, ``0`` to
+                ``6``: a numpy integer from the action space, or a plain
+                ``int`` / ``Action`` from a script.
+
+        Returns:
+            ``(observation, reward, terminated, truncated, info)``. ``info``
+            holds this step's race events, the race status, and the boat's
+            position (for logging and rendering, never for the policy).
+        """
+        act = Action(int(action))
+        boat = self.boat
+        p0 = (boat.x_m, boat.y_m)
+        boat.step(act, self.wind.at(self.t_s, *p0), self.cfg.dt_s)
+        self.t_s += self.cfg.dt_s
+        self.steps += 1
+        p1 = (boat.x_m, boat.y_m)
+        events = self.tracker.update(self.t_s, p0, p1)
+
+        out_of_bounds = math.hypot(*p1) > self.cfg.episode.out_of_bounds_m
+        terminated = out_of_bounds or self.tracker.status is RaceStatus.FINISHED
+        truncated = not terminated and self.steps >= self.cfg.max_episode_steps
+        reward = self._reward(events)
+        return (
+            self._observe(),
+            reward,
+            terminated,
+            truncated,
+            self._info(events, out_of_bounds=out_of_bounds),
+        )
+
+    # --- internals -----------------------------------------------------------
+
+    def _new_episode(self, rng: np.random.Generator) -> None:
+        """Build a fresh wind field, race and boat from ``rng``."""
+        cfg, course = self.cfg, self.course
+        self.wind = WindField(cfg.wind, rng)
+        self.tracker = RaceTracker(course)
+        behind = rng.uniform(
+            cfg.episode.start_behind_min_m, cfg.episode.start_behind_max_m
+        )
+        half_line = cfg.course.start_line_width_m / 2.0
+        along = rng.uniform(-half_line, half_line)
+        x = course.start_centre[0] - course.upwind[0] * behind + course.right[0] * along
+        y = course.start_centre[1] - course.upwind[1] * behind + course.right[1] * along
+        tack = 1.0 if rng.uniform() < 0.5 else -1.0
+        noise = rng.uniform(
+            -cfg.episode.start_heading_noise_deg, cfg.episode.start_heading_noise_deg
+        )
+        heading = cfg.wind.mean_direction_deg + tack * 90.0 + noise
+        self.boat = Boat(cfg.boat, x_m=x, y_m=y, heading_deg=heading, speed_kn=0.0)
+        self.t_s = 0.0
+        self.steps = 0
+
+    def _reward(self, events: list[RaceEvent]) -> float:  # noqa: ARG002 (5b uses it)
+        """The reward for one step. Phase 1 step 5b defines it; 0 until then."""
+        return 0.0
+
+    def _observe(self) -> NDArray[np.float32]:
+        """Build the observation vector described by :data:`OBSERVATION`."""
+        cfg, course, boat, tracker = self.cfg, self.course, self.boat, self.tracker
+        pos = (boat.x_m, boat.y_m)
+        wind = self.wind.at(self.t_s, *pos)
+        twa = math.radians(boat.twa_deg(wind))
+
+        bearing, distance = bearing_and_distance(pos, tracker.next_target)
+        relative = math.radians(bearing - boat.heading_deg)
+        shift = (
+            wind.direction_deg - cfg.wind.mean_direction_deg + 180.0
+        ) % 360.0 - 180.0
+
+        # Laylines of the leg being sailed, or of the first leg before the start.
+        leg = tracker.current_leg or course.legs[0]
+        upwind = leg.kind is LegKind.UPWIND
+        best = boat.active_polar.optimal_vmg(wind.speed_kn)
+        optimal = best.upwind_twa_deg if upwind else best.downwind_twa_deg
+        stbd, port = layline_distances_m(
+            pos, leg.target, wind.direction_deg, optimal, upwind=upwind
+        )
+
+        offset = (pos[0] - course.start_centre[0], pos[1] - course.start_centre[1])
+        along = offset[0] * course.right[0] + offset[1] * course.right[1]
+        prestart = cfg.course.prestart_s
+        time_to_start = (
+            max(0.0, prestart - self.t_s) / prestart if prestart > 0 else 0.0
+        )
+
+        spin = cfg.boat.spinnaker
+        spin_scale = max(spin.hoist_time_s, spin.drop_time_s) if spin else 0.0
+        status, spin_state = tracker.status, boat.spinnaker_state
+        leg_length = cfg.course.leg_length_m
+
+        values = [
+            math.sin(twa),
+            math.cos(twa),
+            boat.speed_kn / SPEED_SCALE_KN,
+            boat.speed_kn * math.cos(relative) / SPEED_SCALE_KN,
+            wind.speed_kn / WIND_SCALE_KN,
+            shift / SHIFT_SCALE_DEG,
+            math.sin(relative),
+            math.cos(relative),
+            distance / leg_length,
+            stbd / leg_length,
+            port / leg_length,
+            course.line_side_m(pos) / LINE_SCALE_M,
+            along / (cfg.course.start_line_width_m / 2.0),
+            time_to_start,
+            float(status is RaceStatus.PRESTART),
+            float(status is RaceStatus.OCS),
+            float(status is RaceStatus.STARTING),
+            float(status is RaceStatus.RACING),
+            float(upwind),
+            boat.manoeuvre_remaining_s / cfg.boat.manoeuvre.duration_s,
+            float(spin_state is SpinnakerState.DOWN),
+            float(spin_state is SpinnakerState.HOISTING),
+            float(spin_state is SpinnakerState.UP),
+            float(spin_state is SpinnakerState.DROPPING),
+            boat.spinnaker_timer_s / spin_scale if spin_scale > 0 else 0.0,
+            float(boat.best_vmg_on),
+        ]
+        obs = np.array(values, dtype=np.float32)
+        clipped: NDArray[np.float32] = np.clip(obs, self._low, self._high)
+        return clipped
+
+    def _info(self, events: list[RaceEvent], *, out_of_bounds: bool) -> dict[str, Any]:
+        return {
+            "events": [e.value for e in events],
+            "status": self.tracker.status.value,
+            "leg_index": self.tracker.leg_index,
+            "t_s": self.t_s,
+            "x_m": self.boat.x_m,
+            "y_m": self.boat.y_m,
+            "out_of_bounds": out_of_bounds,
+        }
+
+
+def _validate(cfg: SimConfig) -> None:
+    """Reject settings that make no sense together."""
+    if cfg.dt_s <= 0.0:
+        raise ValueError(f"dt_s must be > 0, got {cfg.dt_s}")
+    if cfg.max_episode_steps < 1:
+        raise ValueError(f"max_episode_steps must be >= 1, got {cfg.max_episode_steps}")
+    ep = cfg.episode
+    if not 0.0 <= ep.start_behind_min_m <= ep.start_behind_max_m:
+        raise ValueError(
+            f"need 0 <= start_behind_min_m <= start_behind_max_m, got "
+            f"{ep.start_behind_min_m} and {ep.start_behind_max_m}"
+        )
+    if not 0.0 <= ep.start_heading_noise_deg < 90.0:
+        raise ValueError(
+            f"start_heading_noise_deg must be in [0, 90), "
+            f"got {ep.start_heading_noise_deg}"
+        )
+    furthest_start = cfg.course.leg_length_m / 2.0 + ep.start_behind_max_m
+    if ep.out_of_bounds_m <= furthest_start:
+        raise ValueError(
+            f"out_of_bounds_m ({ep.out_of_bounds_m}) must be beyond the furthest "
+            f"start position ({furthest_start} m from the centre)"
+        )

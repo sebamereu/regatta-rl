@@ -14,7 +14,9 @@ millions of steps on a laptop CPU. It is built one component at a time:
 * :mod:`regatta_rl.sim.course` — the windward-leeward course and the race
   rules: the start (and being over early), rounding marks to port, the
   finish, and laylines.
+* :mod:`regatta_rl.sim.env` — :class:`~regatta_rl.sim.env.RegattaEnv`, the
+  Gymnasium environment that ties them together: the observation, the action
+  space, and when an episode ends.
 
-Still to come in Phase 1: the Gymnasium environment that ties everything
-together, and a renderer.
+Still to come in Phase 1: the reward, and a renderer.
 """
