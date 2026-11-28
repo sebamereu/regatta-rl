@@ -24,9 +24,9 @@ Both accept dotted-path overrides so a CLI can say
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 
 from omegaconf import DictConfig, OmegaConf
 
@@ -137,7 +137,28 @@ def load_structured(
         omegaconf.errors.OmegaConfBaseException: On an unknown key, a wrong
             type, or a missing mandatory value.
     """
-    base = OmegaConf.structured(schema)
-    merged = OmegaConf.merge(base, OmegaConf.load(resolve_config_path(name)))
-    merged = _apply_overrides(cast(DictConfig, merged), overrides)
+    return as_structured(load_dict(name, overrides), schema)
+
+
+def as_structured(node: DictConfig | Mapping[str, Any], schema: type[T]) -> T:
+    """Validate one section of a config against a dataclass schema.
+
+    :func:`load_structured` validates a whole file. This does the same for a
+    single section of one, which is how the simulator's components each own
+    their part of ``sim.yaml``: the polar diagram validates
+    ``sim.yaml -> boat.polar`` without having to know about the rest.
+
+    Args:
+        node: A config section (e.g. ``load_dict("sim").boat.polar``) or a
+            plain mapping.
+        schema: A dataclass type describing the expected structure.
+
+    Returns:
+        An instance of ``schema`` populated from ``node``.
+
+    Raises:
+        omegaconf.errors.OmegaConfBaseException: On an unknown key, a wrong
+            type, or a missing mandatory value.
+    """
+    merged = OmegaConf.merge(OmegaConf.structured(schema), node)
     return cast(T, OmegaConf.to_object(merged))

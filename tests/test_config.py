@@ -8,6 +8,7 @@ from omegaconf.errors import OmegaConfBaseException
 
 from regatta_rl.config import (
     CONFIG_DIR_ENV_VAR,
+    as_structured,
     config_dir,
     load_dict,
     load_structured,
@@ -96,3 +97,14 @@ def test_structured_load_fills_schema_defaults(tmp_path: Path) -> None:
     cfg = load_structured(target, _Schema)
     assert cfg.viewport.width == 1920
     assert cfg.viewport.height == 800  # untouched schema default
+
+
+def test_a_single_section_can_be_validated_on_its_own() -> None:
+    cfg = as_structured({"viewport": {"width": 1920}}, _Schema)
+    assert cfg.viewport.width == 1920
+    assert cfg.viewport.height == 800
+
+
+def test_section_validation_rejects_an_unknown_key() -> None:
+    with pytest.raises(OmegaConfBaseException):
+        as_structured({"viewport": {"widht": 1920}}, _Schema)
