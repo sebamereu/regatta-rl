@@ -41,7 +41,12 @@ boat:
     # A GUESS, not measured: Phase 4 replaces it with real data from the game.
     reference_tws_kn: 10.0
     tws_exponent: 0.5
-  turn_rate_deg_s: 25.0
+  # Schema for the rest of boat: src/regatta_rl/sim/boat.py.
+  turn_rate_deg_s: 25.0     # one steering step turns dt_s * this
+  # Inertia: speed closes ~63% of the gap to the polar's speed every this many
+  # seconds. A GUESS. Constraint from play: a boat that stops getting drive
+  # (sails flapping) coasts only a few metres; at 6 kn, 3 s gives ~9 m.
+  inertia_time_constant_s: 3.0
   manoeuvre:
     duration_s: 4.0         # time the boat is "in" a tack/gybe
     speed_loss_frac: 0.45   # fraction of speed lost, recovered afterwards

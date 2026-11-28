@@ -8,7 +8,9 @@ millions of steps on a laptop CPU. It is built one component at a time:
 * :mod:`regatta_rl.sim.wind` — wind direction and speed anywhere on the
   course: shifts and gusts. Also defines the coordinate conventions every
   other component follows.
+* :mod:`regatta_rl.sim.boat` — boat movement, steering, inertia, tacks and
+  gybes, and :class:`~regatta_rl.sim.boat.Action`, the seven actions.
 
-Still to come in Phase 1: boat dynamics, the race course, the Gymnasium
-environment that ties them together, and a renderer.
+Still to come in Phase 1: the flap/spinnaker/best-VMG actions, the race
+course, the Gymnasium environment that ties them together, and a renderer.
 """
