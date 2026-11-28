@@ -1,0 +1,57 @@
+# =========================
+# Python
+# =========================
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# =========================
+# Tooling caches
+# =========================
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# =========================
+# Data / recordings
+# =========================
+# Gameplay captures and labelled datasets are never committed: they are
+# large, and screenshots of the game are not ours to redistribute.
+data/
+datasets/
+recordings/
+*.mp4
+*.avi
+*.mov
+*.jpg
+*.jpeg
+*.png
+
+# ...except small example images/GIFs committed on purpose for the README
+!docs/examples/*.png
+!docs/examples/*.jpg
+!docs/examples/*.gif
+
+# =========================
+# Training artefacts
+# =========================
+runs/
+outputs/
+checkpoints/
+tensorboard/
+*.zip
+*.pt
+*.onnx
+
+# =========================
+# IDE / OS
+# =========================
+.vscode/
+.idea/
+.DS_Store
