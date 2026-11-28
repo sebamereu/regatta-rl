@@ -1,0 +1,28 @@
+# ILCA (the Laser): single-handed Olympic dinghy, one sail, no spinnaker.
+# Chosen with `boat: ilca` in sim.yaml. Schema: BoatConfig in
+# src/regatta_rl/sim/boat.py.
+#
+# PROVENANCE: rough GUESSES shaped by typical ILCA performance in ~10 kn of
+# wind (about 4 kn upwind, 5.5 kn on a reach); not measured in the game.
+# Phase 4 calibrates them against HUD readings from recordings of this boat.
+
+name: ILCA
+
+polar:
+  twa_deg: [0, 40, 45, 50, 60, 75, 90, 110, 135, 150, 165, 180]
+  speed_kn: [0.0, 0.0, 3.9, 4.3, 4.7, 5.1, 5.4, 5.6, 5.3, 5.0, 4.8, 4.5]
+  no_go_zone_deg: 40.0
+  # Best VMG with these numbers: ~48 deg upwind, ~166 deg downwind (a dinghy
+  # sails deep downwind, close to dead run).
+  reference_tws_kn: 10.0
+  tws_exponent: 0.5
+
+# A light dinghy: turns quickly, gets up to speed quickly, and loses less in
+# a tack than a keelboat. All three are guesses.
+turn_rate_deg_s: 35.0
+inertia_time_constant_s: 2.0
+manoeuvre:
+  duration_s: 3.0
+  speed_loss_frac: 0.35
+
+# No spinnaker block: the boat has none, so the SPINNAKER action does nothing.

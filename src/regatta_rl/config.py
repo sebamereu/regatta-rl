@@ -149,7 +149,7 @@ def as_structured(node: DictConfig | Mapping[str, Any], schema: type[T]) -> T:
     ``sim.yaml -> boat.polar`` without having to know about the rest.
 
     Args:
-        node: A config section (e.g. ``load_dict("sim").boat.polar``) or a
+        node: A config section (e.g. ``load_dict("boats/j70").polar``) or a
             plain mapping.
         schema: A dataclass type describing the expected structure.
 

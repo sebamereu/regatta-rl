@@ -40,9 +40,16 @@ Angles are given as a sine and a cosine rather than in degrees, because
 -179 deg and +179 deg are nearly the same direction but very different
 numbers, and a neural network would have to learn that wrap-around for
 itself. Everything is scaled to roughly ``[-1, 1]``, which neural networks
-train on far more easily than on raw metres and knots. The scales
-(:data:`SPEED_SCALE_KN` and friends) are part of the observation's
-definition: Phase 4 must use the same ones.
+train on far more easily than on raw metres and knots. The scales are part
+of the observation's definition: Phase 4 must use the same ones.
+
+Speeds are scaled **by the boat's own numbers**, because the game has many
+boats: a dinghy doing 5 kn and a foiling catamaran doing 25 kn may both be
+sailing flat out. Boat speed and VMG are divided by the boat's top speed
+(:meth:`~regatta_rl.sim.boat.BoatConfig.top_speed_kn`), and wind speed by the
+wind its polar is written for (``reference_tws_kn``). So ``boat_speed = 0.8``
+means "80% of what this boat can do" on any boat, and a policy's habits can
+carry over from one boat to the next.
 
 The reward
 ----------
@@ -92,13 +99,14 @@ change the observation's size, which means retraining from scratch.
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, SupportsFloat
+from typing import TYPE_CHECKING, Any, SupportsFloat, cast
 
 import gymnasium as gym
 import numpy as np
 from numpy.typing import NDArray
+from omegaconf import DictConfig, OmegaConf
 
-from regatta_rl.config import load_structured
+from regatta_rl.config import as_structured, config_dir, load_dict
 from regatta_rl.sim.boat import Action, Boat, BoatConfig, SpinnakerState
 from regatta_rl.sim.course import (
     Course,
@@ -111,15 +119,12 @@ from regatta_rl.sim.course import (
     bearing_and_distance,
     layline_distances_m,
 )
-from regatta_rl.sim.wind import WindConfig, WindField
+from regatta_rl.sim.polar import Polar
+from regatta_rl.sim.wind import KNOT_IN_M_S, WindConfig, WindField
 
 if TYPE_CHECKING:
     from regatta_rl.sim.render import Renderer
 
-#: Boat speed and VMG are divided by this (knots).
-SPEED_SCALE_KN = 10.0
-#: Wind speed is divided by this (knots).
-WIND_SCALE_KN = 20.0
 #: The wind's shift from the course axis is divided by this (degrees).
 SHIFT_SCALE_DEG = 45.0
 #: Distances near the start line are divided by this (metres).
@@ -132,9 +137,9 @@ OBSERVATION: tuple[tuple[str, float, float], ...] = (
     # upwind (+) or downwind (-).
     ("twa_sin", -1.0, 1.0),
     ("twa_cos", -1.0, 1.0),
-    ("boat_speed", 0.0, 2.0),  # / SPEED_SCALE_KN
-    ("vmg_to_target", -2.0, 2.0),  # speed toward the next target / SPEED_SCALE_KN
-    ("wind_speed", 0.0, 2.0),  # / WIND_SCALE_KN
+    ("boat_speed", 0.0, 2.0),  # / the boat's top speed
+    ("vmg_to_target", -2.0, 2.0),  # speed toward the next target / top speed
+    ("wind_speed", 0.0, 2.0),  # / the boat's polar reference wind
     # The current wind direction minus the course axis (the mean wind). The
     # tactical signal: is this a lift or a header? / SHIFT_SCALE_DEG
     ("wind_shift", -1.0, 1.0),
@@ -214,10 +219,10 @@ class RewardConfig:
 
 @dataclass
 class SimConfig:
-    """The whole of ``sim.yaml``, validated.
+    """The whole of ``sim.yaml``, validated, with the chosen boat's file merged in.
 
     Attributes:
-        boat: Boat settings.
+        boat: The boat class (from ``configs/boats/<name>.yaml``).
         dt_s: Length of one timestep, in seconds.
         max_episode_steps: Steps before an episode is truncated.
         episode: Start positions and bounds.
@@ -228,15 +233,34 @@ class SimConfig:
 
     boat: BoatConfig
     dt_s: float = 0.5
-    max_episode_steps: int = 2000
+    max_episode_steps: int = 3000
     episode: EpisodeConfig = field(default_factory=EpisodeConfig)
     wind: WindConfig = field(default_factory=WindConfig)
     course: CourseConfig = field(default_factory=CourseConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)
 
 
+#: Where boat files live, relative to the config directory.
+BOATS_DIR = "boats"
+
+
+def available_boats() -> list[str]:
+    """Names of the boat files in ``configs/boats/``, for ``sim.yaml -> boat``.
+
+    Returns:
+        Sorted names, e.g. ``["ilca", "j70", "nacra17"]``.
+    """
+    return sorted(p.stem for p in (config_dir() / BOATS_DIR).glob("*.yaml"))
+
+
 def load_sim_config(name: str = "sim", overrides: tuple[str, ...] = ()) -> SimConfig:
     """Load and validate ``configs/sim.yaml`` (or another file of the same shape).
+
+    ``boat`` in the file names a boat file in ``configs/boats/``, which is
+    merged in its place (a full ``boat:`` mapping also works). Overrides are
+    applied in two rounds, so both kinds work: ``boat=ilca`` picks the file,
+    then ``boat.turn_rate_deg_s=30`` changes a value inside it. Finally, a
+    ``wind.mean_speed_kn`` of ``null`` becomes the boat's reference wind.
 
     Args:
         name: Config name or path.
@@ -244,8 +268,63 @@ def load_sim_config(name: str = "sim", overrides: tuple[str, ...] = ()) -> SimCo
 
     Returns:
         The validated configuration.
+
+    Raises:
+        FileNotFoundError: If the boat named has no file; the message lists
+            the boats there are.
     """
-    return load_structured(name, SimConfig, overrides)
+    inside_boat = tuple(o for o in overrides if o.startswith("boat."))
+    rest = tuple(o for o in overrides if not o.startswith("boat."))
+    raw = load_dict(name, rest)
+    boat = raw.get("boat")
+    if isinstance(boat, str):
+        path = config_dir() / BOATS_DIR / f"{boat}.yaml"
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"No boat {boat!r} in {path.parent}. "
+                f"Available: {', '.join(available_boats()) or '(none)'}"
+            )
+        raw.boat = load_dict(path)
+    if inside_boat:
+        raw = cast(
+            DictConfig, OmegaConf.merge(raw, OmegaConf.from_dotlist(list(inside_boat)))
+        )
+    if raw.get("wind") is None:
+        raw.wind = {}
+    if raw.wind.get("mean_speed_kn") is None and raw.get("boat") is not None:
+        raw.wind.mean_speed_kn = raw.boat.polar.reference_tws_kn
+    return as_structured(raw, SimConfig)
+
+
+def ideal_race_time_s(cfg: SimConfig) -> float:
+    """How long a perfect race would take: a yardstick, not a reachable target.
+
+    Every leg sailed at the boat's best VMG (with the spinnaker downwind if it
+    is faster) in the mean wind, starting on the signal, from the start
+    line's centre, with no tacks, gybes or shifts.
+
+    Args:
+        cfg: The simulator settings.
+
+    Returns:
+        Seconds from the start of the episode to the finish.
+    """
+    wind_kn = cfg.wind.mean_speed_kn
+    best = Polar(cfg.boat.polar).optimal_vmg(wind_kn)
+    up_kn, down_kn = best.upwind_vmg_kn, best.downwind_vmg_kn
+    if cfg.boat.spinnaker is not None:
+        down_kn = max(
+            down_kn,
+            Polar(cfg.boat.spinnaker.polar).optimal_vmg(wind_kn).downwind_vmg_kn,
+        )
+    course = Course(cfg.course, cfg.wind.mean_direction_deg)
+    total_s, here = cfg.course.prestart_s, course.start_centre
+    for leg in course.legs:
+        vmg_kn = up_kn if leg.kind is LegKind.UPWIND else down_kn
+        leg_m = math.dist(here, leg.target)
+        total_s += leg_m / (vmg_kn * KNOT_IN_M_S)
+        here = leg.target
+    return total_s
 
 
 class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
@@ -287,6 +366,9 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         self._renderer: Renderer | None = None
         self.cfg = config if config is not None else load_sim_config()
         _validate(self.cfg)
+        # Observation scales: this boat's own numbers (see the module docstring).
+        self.speed_scale_kn = self.cfg.boat.top_speed_kn()
+        self.wind_scale_kn = self.cfg.boat.polar.reference_tws_kn
         self._low = np.array([lo for _, lo, _ in OBSERVATION], dtype=np.float32)
         self._high = np.array([hi for _, _, hi in OBSERVATION], dtype=np.float32)
         self.observation_space = gym.spaces.Box(self._low, self._high, dtype=np.float32)
@@ -486,9 +568,9 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         values = [
             math.sin(twa),
             math.cos(twa),
-            boat.speed_kn / SPEED_SCALE_KN,
-            boat.speed_kn * math.cos(relative) / SPEED_SCALE_KN,
-            wind.speed_kn / WIND_SCALE_KN,
+            boat.speed_kn / self.speed_scale_kn,
+            boat.speed_kn * math.cos(relative) / self.speed_scale_kn,
+            wind.speed_kn / self.wind_scale_kn,
             shift / SHIFT_SCALE_DEG,
             math.sin(relative),
             math.cos(relative),

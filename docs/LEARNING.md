@@ -15,6 +15,7 @@ episodes end are written up. The *(Phase N)* rows below are still to come.
 | MDP: state, action, reward, transition | `src/regatta_rl/sim/env.py` | [below](#the-mdp-now-in-code) |
 | Making the state Markov | `manoeuvre_remaining`, `spinnaker_timer` in `env.py` | [below](#the-mdp-now-in-code) |
 | Observation design | `OBSERVATION` in `env.py` | [below](#designing-the-observation) |
+| Normalising per boat, generalisation | `configs/boats/`, `RegattaEnv.speed_scale_kn` | [below](#one-simulator-many-boats) |
 | Reward shaping, potential-based | `RegattaEnv._reward_terms`, `RaceTracker.remaining_m` | [below](#reward-shaping-and-the-exploit-i-nearly-shipped) |
 | Episode termination vs truncation | `RegattaEnv.step` in `env.py` | [below](#when-an-episode-ends-terminated-vs-truncated) |
 | Heuristic baseline (why you need one) | `agents/heuristic.py` | Phase 2 |
@@ -108,8 +109,9 @@ A bonus with TWA: `twa_sin` reads as "which tack" (+ starboard) and
 
 **3. Scaled to roughly [-1, 1].** Neural networks train far more easily on
 inputs of similar size than on a mix of knots, metres and seconds. The
-scales (`SPEED_SCALE_KN` etc.) are part of the observation's *definition*:
-Phase 4 must use the same ones, or the policy sees a different world.
+scales are part of the observation's *definition*: Phase 4 must use the
+same ones, or the policy sees a different world. Speeds are scaled by the
+boat's own numbers; the next section says why.
 
 **A limitation, noted rather than hidden.** Features are clipped to their
 bounds, so the agent loses resolution beyond them: `start_line_side`
@@ -214,6 +216,40 @@ the heuristic sailor will show which way that goes.
 `configs/sim.yaml` validates the signs (bonuses >= 0, penalties <= 0), so a
 typo cannot quietly turn a penalty into a prize.
 
+## One simulator, many boats
+
+The game has many boat classes, most of them Olympic: from the ILCA dinghy
+(about 4 kn upwind) to the Nacra 17 foiling catamaran (about 25 kn
+downwind). Watching a recording of the game made that obvious, and it
+changed the design: a boat is now a file in `configs/boats/`, and nothing
+else in the simulator is specific to one.
+
+**Normalise by the boat, not by a fixed number.** The first version divided
+boat speed by 10 kn. For the catamaran that saturates (25 kn / 10 = 2.5,
+clipped to 2), and for the dinghy the whole range of useful speeds fits in
+0.4 to 0.56. Now speed is divided by the boat's top speed, and wind by the
+wind its polar was written for. `boat_speed = 0.5` means "half of what this
+boat can do" on both, and `tests/test_boats.py` checks exactly that. The
+lesson is general: **an observation should express a quantity in the units
+that matter for the decision**, which for "should I bear away to build
+speed?" is relative speed, not knots.
+
+**One agent per boat, or one for all?** An agent trained on one boat learns
+that boat. To handle every boat, train one agent on many: draw a boat at
+random each episode, and tell the agent which one it is sailing (a few
+numbers: top speed, whether it has a spinnaker, how much a tack costs).
+That is **domain randomisation**, and it is also the plan for Phase 4's
+sim-to-real gap, where the "random boat" becomes "a polar that might be a
+little wrong". Phase 2 starts with one boat, because one is easier to debug.
+
+**A side effect: time limits depend on the boat.** A perfect ILCA race on
+this course takes about 960 s; the first time limit was 1000 s. With real
+tacks the dinghy could never finish, so it would never see the finish
+bonus, and an RL agent cannot learn to reach a reward it never receives.
+`max_episode_steps` is now 3000 (1500 s), and a test requires every boat to
+have at least 1.5 times its ideal race time (`ideal_race_time_s` in
+`env.py`).
+
 ## When an episode ends: terminated vs truncated
 
 Gymnasium's `step()` returns two booleans, and RL algorithms need them kept
@@ -229,7 +265,7 @@ It matters because of how value estimates are learned. The target for "how
 good was this step" is roughly `reward + gamma * V(next state)`. On a
 *terminated* step the second part must be dropped, since there is no next
 state. On a *truncated* step it must be **kept**: drop it there and the agent
-learns that being mid-race at second 1000 is worthless, which teaches it
+learns that being mid-race at second 1500 is worthless, which teaches it
 nonsense about time. Mixing the two up is a classic, silent RL bug; a test
 in `tests/test_env.py` fails if the time limit ever reports `terminated`.
 

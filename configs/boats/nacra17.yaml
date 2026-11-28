@@ -1,0 +1,45 @@
+# Nacra 17: Olympic foiling catamaran, with a gennaker (the game's blue
+# button swaps jib and gennaker). Chosen with `boat: nacra17` in sim.yaml.
+# Schema: BoatConfig in src/regatta_rl/sim/boat.py.
+#
+# PROVENANCE: the speeds are fitted to HUD readings from one screen
+# recording of the game (2026-11-28, Sydney, wind 15-26 kn). Readings, as
+# (TWA, wind, boat speed) -> what this file gives:
+#   54 deg, 24 kn, 13.7 kn (jib, best VMG on: VMG 7.8-8.3)  -> 14.6 kn
+#   80 deg, 22.7 kn, 20.3 kn (jib, reaching to the finish)   -> 21.3 kn
+#   96 deg, 16 kn, 21.3 kn (jib, first reach after the start) -> 20.8 kn
+#   152 deg, 25 kn, 24.6 kn (gennaker, best VMG: VMG 21-22)  -> 25.1 kn
+# The game's best-VMG autopilot held ~54 deg upwind and ~152 deg downwind;
+# this file's optimum is 54 and ~151. One race is a small sample: the rest
+# of the table (and everything below it) is a GUESS until Phase 4.
+
+name: Nacra 17
+
+polar:                      # jib
+  twa_deg: [0, 40, 45, 54, 65, 80, 95, 110, 130, 150, 165, 180]
+  speed_kn: [0.0, 0.0, 10.5, 14.0, 17.5, 21.0, 24.5, 22.5, 19.0, 16.0, 13.5, 12.0]
+  no_go_zone_deg: 40.0
+  # The game blew 15-26 kn for this boat, so its reference wind is 22 kn
+  # (also the wind the simulator blows by default for it).
+  reference_tws_kn: 22.0
+  tws_exponent: 0.5
+
+# Foiling catamaran: fast but slow to turn, and it drops off its foils in a
+# tack or gybe, so a manoeuvre costs more than on a keelboat. Guesses.
+turn_rate_deg_s: 20.0
+inertia_time_constant_s: 4.0
+manoeuvre:
+  duration_s: 6.0
+  speed_loss_frac: 0.6
+
+spinnaker:                  # gennaker
+  hoist_time_s: 3.0
+  drop_time_s: 3.0
+  # Pays above ~100 deg TWA: in the recording it went up after rounding the
+  # first (reaching) mark and came down at the leeward gate.
+  polar:
+    twa_deg: [0, 40, 45, 54, 65, 80, 95, 110, 130, 150, 165, 180]
+    speed_kn: [0.0, 0.0, 5.0, 6.5, 9.0, 16.0, 23.0, 26.0, 26.0, 24.0, 20.5, 18.0]
+    no_go_zone_deg: 40.0
+    reference_tws_kn: 22.0
+    tws_exponent: 0.5

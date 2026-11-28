@@ -138,7 +138,11 @@ class SpinnakerConfig:
 
 @dataclass
 class BoatConfig:
-    """Boat settings, from ``sim.yaml -> boat``.
+    """One boat class, from a file in ``configs/boats/`` (chosen in ``sim.yaml``).
+
+    The game has many boat classes, from slow dinghies to foiling
+    catamarans; each is one of these files. Nothing else in the simulator
+    is specific to a boat.
 
     Attributes:
         polar: The polar diagram without the spinnaker.
@@ -147,6 +151,7 @@ class BoatConfig:
             target (see the module docstring).
         manoeuvre: Tack/gybe settings.
         spinnaker: Spinnaker settings, or ``None`` for a boat without one.
+        name: Display name, e.g. ``"ILCA"``.
     """
 
     polar: PolarConfig
@@ -154,6 +159,21 @@ class BoatConfig:
     inertia_time_constant_s: float = 3.0
     manoeuvre: ManoeuvreConfig = field(default_factory=ManoeuvreConfig)
     spinnaker: SpinnakerConfig | None = None
+    name: str = "boat"
+
+    def top_speed_kn(self) -> float:
+        """The fastest speed in the boat's polar tables, at their reference wind.
+
+        The observation divides boat speeds by this, so that ``0.8`` means
+        "80% of what this boat can do" on a dinghy and a catamaran alike.
+
+        Returns:
+            The largest table speed, with or without the spinnaker.
+        """
+        tables = [self.polar.speed_kn]
+        if self.spinnaker is not None:
+            tables.append(self.spinnaker.polar.speed_kn)
+        return max(max(table) for table in tables)
 
 
 @dataclass

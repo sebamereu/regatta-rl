@@ -27,8 +27,8 @@ def polar() -> Polar:
 # --- the shipped config ------------------------------------------------------
 
 
-def test_the_polar_in_sim_yaml_loads_and_validates() -> None:
-    cfg = as_structured(load_dict("sim").boat.polar, PolarConfig)
+def test_the_j70_polar_loads_and_validates() -> None:
+    cfg = as_structured(load_dict("boats/j70").polar, PolarConfig)
     Polar(cfg)
 
 

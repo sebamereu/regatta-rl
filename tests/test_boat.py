@@ -87,14 +87,14 @@ def _run(boat: Boat, action: Action, steps: int, wind: WindSample = NORTHERLY) -
 # --- the shipped config and the action contract ------------------------------
 
 
-def test_the_boat_in_sim_yaml_loads_and_validates() -> None:
-    boat = Boat(as_structured(load_dict("sim").boat, BoatConfig))
+def test_the_j70_file_loads_and_validates() -> None:
+    boat = Boat(as_structured(load_dict("boats/j70"), BoatConfig))
     assert boat.spinnaker_polar is not None
 
 
 def test_with_the_shipped_polars_the_spinnaker_pays_from_about_93_deg() -> None:
-    # Keeps the comment in sim.yaml honest if either polar is retuned.
-    boat = Boat(as_structured(load_dict("sim").boat, BoatConfig))
+    # Keeps the comment in boats/j70.yaml honest if either polar is retuned.
+    boat = Boat(as_structured(load_dict("boats/j70"), BoatConfig))
     assert boat.spinnaker_polar is not None
     angles = [a / 10 for a in range(400, 1801)]
     crossover = next(

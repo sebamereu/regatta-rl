@@ -10,7 +10,8 @@ millions of steps on a laptop CPU. It is built one component at a time:
   other component follows.
 * :mod:`regatta_rl.sim.boat` — boat movement, steering, inertia, tacks and
   gybes, flapping, the spinnaker and best VMG, and
-  :class:`~regatta_rl.sim.boat.Action`, the seven actions.
+  :class:`~regatta_rl.sim.boat.Action`, the seven actions. Each boat class
+  (ILCA, J/70, Nacra 17, ...) is a file in ``configs/boats/``.
 * :mod:`regatta_rl.sim.course` — the windward-leeward course and the race
   rules: the start (and being over early), rounding marks to port, the
   finish, and laylines.

@@ -1,0 +1,50 @@
+# Keelboat with a spinnaker, J/70-like. Chosen with `boat: j70` in sim.yaml.
+#
+# Schema and the rules it is checked against: BoatConfig in
+# src/regatta_rl/sim/boat.py (the polar: src/regatta_rl/sim/polar.py).
+#
+# PROVENANCE: hand-written GUESSES, not measured in the game and not J/70
+# design data. These are the numbers the simulator was built with in Phase 1;
+# Phase 4 calibrates them against HUD readings (speed, TWA, wind) from
+# recordings of this boat in the game.
+
+name: J/70
+
+# Polar: boat speed in knots as a function of true wind angle, interpolated
+# between these points and mirrored for port/starboard.
+polar:
+  # Speeds are at reference_tws_kn. The table must read 0 kn at the no-go
+  # boundary (here 35 deg), so the speed curve has no jump there.
+  twa_deg: [0, 35, 40, 50, 60, 75, 90, 110, 135, 150, 165, 180]
+  speed_kn: [0.0, 0.0, 4.6, 5.6, 6.1, 6.5, 6.8, 7.0, 6.6, 6.0, 5.2, 4.8]
+  no_go_zone_deg: 35.0      # closer to the wind than this, the boat stalls
+  # Other wind speeds: speed scales by (tws / reference_tws_kn) ** tws_exponent.
+  # Also the wind the simulator blows by default for this boat (sim.yaml).
+  reference_tws_kn: 10.0
+  tws_exponent: 0.5
+
+turn_rate_deg_s: 25.0       # one steering step turns dt_s * this
+# Inertia: speed closes ~63% of the gap to the polar's speed every this many
+# seconds. Constraint from play: a boat whose sails flap coasts only a few
+# metres; at 6 kn, 3 s gives ~9 m.
+inertia_time_constant_s: 3.0
+manoeuvre:
+  duration_s: 4.0           # time the boat is "in" a tack/gybe
+  speed_loss_frac: 0.45     # fraction of speed lost, recovered afterwards
+
+# Remove this whole block for a boat without a spinnaker: the SPINNAKER
+# action then does nothing.
+spinnaker:
+  # Press once to hoist, again to drop. Reported as ~2-5 s depending on the
+  # boat class; 4 s is a guess inside that range.
+  hoist_time_s: 4.0
+  drop_time_s: 4.0
+  # The polar while the spinnaker is up: much slower upwind (the player's
+  # report), faster once the wind is behind the beam. With these numbers it
+  # pays to hoist above ~93 deg TWA.
+  polar:
+    twa_deg: [0, 35, 40, 50, 60, 75, 90, 110, 135, 150, 165, 180]
+    speed_kn: [0.0, 0.0, 1.8, 2.2, 2.6, 4.5, 6.6, 8.0, 8.4, 7.8, 6.8, 6.2]
+    no_go_zone_deg: 35.0
+    reference_tws_kn: 10.0
+    tws_exponent: 0.5

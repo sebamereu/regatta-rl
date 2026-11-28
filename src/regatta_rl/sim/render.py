@@ -331,6 +331,7 @@ class Renderer:
         ]
         action = env.last_action.name if env.last_action is not None else "-"
         lines = [
+            env.cfg.boat.name,
             clock,
             f"{tracker.status.value.upper()}  {where}",
             f"speed {boat.speed_kn:4.1f} kn   TWA {boat.twa_deg(wind):+5.0f}",

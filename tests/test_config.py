@@ -66,8 +66,8 @@ def test_overrides_are_applied_after_the_file() -> None:
 
 
 def test_overrides_do_not_mutate_the_file_defaults() -> None:
-    load_dict("sim", overrides=["wind.mean_speed_kn=18.5"])
-    assert load_dict("sim").wind.mean_speed_kn == 10.0
+    load_dict("sim", overrides=["dt_s=0.25"])
+    assert load_dict("sim").dt_s == 0.5
 
 
 def test_load_dict_rejects_a_non_mapping_config(tmp_path: Path) -> None:

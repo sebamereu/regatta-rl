@@ -38,8 +38,8 @@ def _one_gust(speed_delta_kn: float = 3.0, radius_m: float = 60.0) -> WindConfig
 
 
 def test_the_wind_in_sim_yaml_loads_and_validates() -> None:
-    cfg = as_structured(load_dict("sim").wind, WindConfig)
-    _wind(cfg)
+    raw = load_dict("sim", overrides=["wind.mean_speed_kn=10"])  # null = boat's
+    _wind(as_structured(raw.wind, WindConfig))
 
 
 # --- conventions -------------------------------------------------------------
