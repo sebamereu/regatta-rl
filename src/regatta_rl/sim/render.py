@@ -12,7 +12,7 @@ What a frame shows (north is up, east is right, as in the simulator):
   which is how sailors spot gusts).
 * **The course**: the start/finish line between the pin (orange) and the
   committee boat (grey), the marks (yellow), and a ring around the boat's
-  next target.
+  next target. In free mode: the sailing area's edge and the current buoy.
 * **The laylines** of the next target: the two lines from which the boat
   can reach it at its best-VMG angle without another tack or gybe.
 * **The boat**, as a triangle pointing where it is heading (red while it is
@@ -50,7 +50,7 @@ import imageio.v3 as iio
 import pygame
 
 from regatta_rl.sim.boat import Action, SpinnakerState
-from regatta_rl.sim.course import Point, RaceStatus
+from regatta_rl.sim.course import LegKind, Point, RaceStatus
 from regatta_rl.sim.env import RegattaEnv, load_sim_config
 
 #: A frame: ``(height, width, 3)`` RGB, ``uint8``.
@@ -146,7 +146,10 @@ class Renderer:
             raise ValueError(f"size_px must be >= 128, got {size_px}")
         self.env = env
         cfg = env.cfg
-        furthest = cfg.course.leg_length_m / 2.0 + cfg.episode.start_behind_max_m
+        if env.free_mode:
+            furthest = cfg.free.area_m / 2.0  # the whole sailing area
+        else:
+            furthest = cfg.course.leg_length_m / 2.0 + cfg.episode.start_behind_max_m
         self.camera = Camera(size_px, furthest + VIEW_MARGIN_M)
         pygame.font.init()
         self._font = pygame.font.Font(None, max(14, size_px // 32))
@@ -206,12 +209,12 @@ class Renderer:
     def _draw_laylines(self, surface: pygame.Surface) -> None:
         env, cam = self.env, self.camera
         boat, tracker = env.boat, env.tracker
-        leg = tracker.current_leg or env.course.legs[0]
+        leg = tracker.observed_leg
         if tracker.status is RaceStatus.FINISHED:
             return
         wind = env.wind.at(env.t_s, boat.x_m, boat.y_m)
         best = boat.active_polar.optimal_vmg(wind.speed_kn)
-        upwind = leg.target_name == "windward"
+        upwind = leg.kind is LegKind.UPWIND
         twa = best.upwind_twa_deg if upwind else best.downwind_twa_deg
         length = env.cfg.course.leg_length_m
         tx, ty = leg.target
@@ -225,6 +228,24 @@ class Renderer:
             )
 
     def _draw_course(self, surface: pygame.Surface) -> None:
+        if self.env.free_mode:
+            self._draw_area(surface)
+        else:
+            self._draw_race_course(surface)
+        if self.env.tracker.status is not RaceStatus.FINISHED:
+            target = self.camera.to_screen(self.env.tracker.next_target)
+            pygame.draw.circle(surface, TARGET_RING, target, 13, 2)
+
+    def _draw_area(self, surface: pygame.Surface) -> None:
+        """Free mode: the sailing area's edge, and the current buoy only."""
+        env, cam = self.env, self.camera
+        half = env.cfg.free.area_m / 2.0
+        corners = [(-half, half), (half, half), (half, -half), (-half, -half)]
+        pygame.draw.lines(surface, LINE, True, [cam.to_screen(c) for c in corners], 2)
+        if env.tracker.status is not RaceStatus.FINISHED:
+            pygame.draw.circle(surface, MARK, cam.to_screen(env.tracker.next_target), 6)
+
+    def _draw_race_course(self, surface: pygame.Surface) -> None:
         env, cam = self.env, self.camera
         course = env.course
         pin, committee = cam.to_screen(course.pin), cam.to_screen(course.committee_boat)
@@ -235,10 +256,6 @@ class Renderer:
         )
         for mark in (course.windward_mark, course.leeward_mark):
             pygame.draw.circle(surface, MARK, cam.to_screen(mark), 6)
-        if env.tracker.status is not RaceStatus.FINISHED:
-            pygame.draw.circle(
-                surface, TARGET_RING, cam.to_screen(env.tracker.next_target), 13, 2
-            )
 
     def _draw_track(self, surface: pygame.Surface) -> None:
         points = [self.camera.to_screen(p) for p in self.env.track]
@@ -313,7 +330,7 @@ class Renderer:
         )
         leg = tracker.current_leg
         where = (
-            f"leg {tracker.leg_index + 1}/{len(env.course.legs)} to {leg.target_name}"
+            f"leg {tracker.leg_index + 1}/{len(tracker.legs)} to {leg.target_name}"
             if leg
             else ""
         )

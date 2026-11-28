@@ -22,7 +22,7 @@ episodes end are written up. The *(Phase N)* rows below are still to come.
 | Policy gradients, PPO | `configs/ppo.yaml`, `train.py` | Phase 2 |
 | Value-based methods, DQN | `configs/dqn.yaml` | Phase 2 |
 | Exploration vs exploitation | `ent_coef` in `configs/ppo.yaml` | Phase 2 |
-| Curriculum learning | `train.py` stages | Phase 2 |
+| Curriculum learning | `mode: free` then `mode: race`; `train.py` stages | [below](#free-mode-the-first-rung-of-a-curriculum), more in Phase 2 |
 | Sim-to-real gap | `bridge/` | Phase 4 |
 | Domain randomisation | `sim/randomisation.py` | Phase 4 |
 
@@ -249,6 +249,34 @@ bonus, and an RL agent cannot learn to reach a reward it never receives.
 `max_episode_steps` is now 3000 (1500 s), and a test requires every boat to
 have at least 1.5 times its ideal race time (`ideal_race_time_s` in
 `env.py`).
+
+## Free mode: the first rung of a curriculum
+
+Racing asks a lot at once: handle the boat, read the wind, time the start,
+round marks the right way. An agent that starts on the full problem gets
+almost no useful signal. **Curriculum learning** orders the tasks from easy
+to hard, the way a sailing school does, and each stage starts from what the
+last one learned.
+
+The first rung is `mode: free`: open water inside a square area, and three
+buoys to reach one after another, each at a random distance and direction.
+No start line, no countdown, no rounding rules. A buoy may be upwind, so
+the agent still has to learn tacking, laylines, best VMG and the spinnaker.
+
+**The design choice that makes it work: one observation for both modes.**
+A policy is a function of its inputs. If free mode and race mode fed it
+different vectors, nothing learned in one would transfer to the other.
+So free mode produces exactly the race's 26 numbers: the buoy plays the
+role of the next mark, the status reads "racing", and the three start-line
+features read zero. `tests/test_free.py` checks the two observation spaces
+are identical. Under the hood both modes' rules share one interface
+(`Tracker` in `course.py`), so the reward is the same code too, including
+the potential-based progress term: wandering around still earns nothing.
+
+**One honest catch.** The start-line features are constant (zero) in free
+mode, so the agent learns nothing about them there. That is fine: it learns
+them in race mode, the next rung. What would *not* be fine is the opposite,
+a feature that means something different in each mode.
 
 ## When an episode ends: terminated vs truncated
 

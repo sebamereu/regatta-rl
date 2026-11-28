@@ -10,8 +10,8 @@ How each part of the MDP maps to the code:
 
 * **State**: everything in :class:`RegattaEnv` — the boat
   (:class:`~regatta_rl.sim.boat.Boat`), the wind
-  (:class:`~regatta_rl.sim.wind.WindField`), the race
-  (:class:`~regatta_rl.sim.course.RaceTracker`), and the clock.
+  (:class:`~regatta_rl.sim.wind.WindField`), the rules of the mode being
+  sailed (a :class:`~regatta_rl.sim.course.Tracker`), and the clock.
 * **Observation**: the part of the state the agent is shown, a vector of
   floats described by :data:`OBSERVATION` (below).
 * **Action**: one of the seven :class:`~regatta_rl.sim.boat.Action` values,
@@ -19,6 +19,19 @@ How each part of the MDP maps to the code:
 * **Transition**: :meth:`RegattaEnv.step` advances everything by ``dt_s``.
 * **Reward**: :meth:`RegattaEnv.step` returns the sum of the terms below, and
   each term separately in ``info["reward_terms"]``.
+
+Two modes (``sim.yaml -> mode``)
+--------------------------------
+* ``race``: a start line with a countdown, marks rounded to port, a finish
+  (:mod:`regatta_rl.sim.course`).
+* ``free``: open water inside a square sailing area, and buoys to reach one
+  after another, with no start and no race rules (:mod:`regatta_rl.sim.free`).
+  The training ground: boat handling before racing.
+
+Both produce **the same observation vector**, with the start-line features
+reading zero in free mode. That is what lets a policy trained in free mode
+carry on into the race: a curriculum only works if the agent's inputs mean
+the same thing at every stage.
 
 The observation, and the rule that shapes it
 --------------------------------------------
@@ -116,9 +129,11 @@ from regatta_rl.sim.course import (
     RaceEvent,
     RaceStatus,
     RaceTracker,
+    Tracker,
     bearing_and_distance,
     layline_distances_m,
 )
+from regatta_rl.sim.free import BuoyTracker, FreeSailConfig, random_start
 from regatta_rl.sim.polar import Polar
 from regatta_rl.sim.wind import KNOT_IN_M_S, WindConfig, WindField
 
@@ -227,8 +242,10 @@ class SimConfig:
         max_episode_steps: Steps before an episode is truncated.
         episode: Start positions and bounds.
         wind: Wind settings.
-        course: Course settings.
+        course: Course settings (race mode).
         reward: Reward weights.
+        mode: ``"race"`` or ``"free"`` (see the module docstring).
+        free: Free-sailing settings (free mode).
     """
 
     boat: BoatConfig
@@ -238,7 +255,12 @@ class SimConfig:
     wind: WindConfig = field(default_factory=WindConfig)
     course: CourseConfig = field(default_factory=CourseConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)
+    mode: str = "race"
+    free: FreeSailConfig = field(default_factory=FreeSailConfig)
 
+
+#: The modes ``sim.yaml -> mode`` may name.
+MODES = ("race", "free")
 
 #: Where boat files live, relative to the config directory.
 BOATS_DIR = "boats"
@@ -298,6 +320,8 @@ def load_sim_config(name: str = "sim", overrides: tuple[str, ...] = ()) -> SimCo
 
 def ideal_race_time_s(cfg: SimConfig) -> float:
     """How long a perfect race would take: a yardstick, not a reachable target.
+
+    For race mode's course (``mode`` is ignored).
 
     Every leg sailed at the boat's best VMG (with the spinnaker downwind if it
     is faster) in the mean wind, starting on the signal, from the start
@@ -374,8 +398,11 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         self.observation_space = gym.spaces.Box(self._low, self._high, dtype=np.float32)
         self.action_space = gym.spaces.Discrete(len(Action))
         # The course depends only on the mean wind, so it is the same every
-        # episode; everything random is rebuilt in reset().
+        # episode; everything random is rebuilt in reset(). Free mode does
+        # not use it.
         self.course = Course(self.cfg.course, self.cfg.wind.mean_direction_deg)
+        self.free_mode = self.cfg.mode == "free"
+        self.tracker: Tracker
         # For the renderer only (set per episode); the policy never sees these.
         self.last_action: Action | None = None
         self.episode_return = 0.0
@@ -432,7 +459,7 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         events = tracker.update(self.t_s, p0, p1)
         remaining_after = tracker.remaining_m(p1)
 
-        out_of_bounds = math.hypot(*p1) > self.cfg.episode.out_of_bounds_m
+        out_of_bounds = self._out_of_bounds(p1)
         terminated = out_of_bounds or tracker.status is RaceStatus.FINISHED
         truncated = not terminated and self.steps >= self.cfg.max_episode_steps
         terms = self._reward_terms(
@@ -477,11 +504,35 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
 
     # --- internals -----------------------------------------------------------
 
+    def _out_of_bounds(self, p: Point) -> bool:
+        """Whether ``p`` is outside the area this mode allows."""
+        if self.free_mode:
+            return not self.cfg.free.inside(p)
+        return math.hypot(*p) > self.cfg.episode.out_of_bounds_m
+
     def _new_episode(self, rng: np.random.Generator) -> None:
-        """Build a fresh wind field, race and boat from ``rng``."""
-        cfg, course = self.cfg, self.course
+        """Build a fresh wind field, race (or buoys) and boat from ``rng``."""
+        cfg = self.cfg
         self.wind = WindField(cfg.wind, rng)
-        self.tracker = RaceTracker(course)
+        if self.free_mode:
+            x, y = random_start(cfg.free, rng)
+            heading = float(rng.uniform(0.0, 360.0))
+            self.tracker = BuoyTracker(
+                cfg.free, cfg.wind.mean_direction_deg, (x, y), rng
+            )
+        else:
+            x, y, heading = self._race_start(rng)
+            self.tracker = RaceTracker(self.course)
+        self.boat = Boat(cfg.boat, x_m=x, y_m=y, heading_deg=heading, speed_kn=0.0)
+        self.t_s = 0.0
+        self.steps = 0
+        self.last_action = None
+        self.episode_return = 0.0
+        self.track = [(x, y)]
+
+    def _race_start(self, rng: np.random.Generator) -> tuple[float, float, float]:
+        """A random start behind the line, on a beam reach: ``(x, y, heading)``."""
+        cfg, course = self.cfg, self.course
         behind = rng.uniform(
             cfg.episode.start_behind_min_m, cfg.episode.start_behind_max_m
         )
@@ -494,12 +545,7 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
             -cfg.episode.start_heading_noise_deg, cfg.episode.start_heading_noise_deg
         )
         heading = cfg.wind.mean_direction_deg + tack * 90.0 + noise
-        self.boat = Boat(cfg.boat, x_m=x, y_m=y, heading_deg=heading, speed_kn=0.0)
-        self.t_s = 0.0
-        self.steps = 0
-        self.last_action = None
-        self.episode_return = 0.0
-        self.track = [(x, y)]
+        return float(x), float(y), float(heading)
 
     def _reward_terms(
         self,
@@ -545,7 +591,7 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         ) % 360.0 - 180.0
 
         # Laylines of the leg being sailed, or of the first leg before the start.
-        leg = tracker.current_leg or course.legs[0]
+        leg = tracker.observed_leg
         upwind = leg.kind is LegKind.UPWIND
         best = boat.active_polar.optimal_vmg(wind.speed_kn)
         optimal = best.upwind_twa_deg if upwind else best.downwind_twa_deg
@@ -553,12 +599,18 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
             pos, leg.target, wind.direction_deg, optimal, upwind=upwind
         )
 
-        offset = (pos[0] - course.start_centre[0], pos[1] - course.start_centre[1])
-        along = offset[0] * course.right[0] + offset[1] * course.right[1]
-        prestart = cfg.course.prestart_s
-        time_to_start = (
-            max(0.0, prestart - self.t_s) / prestart if prestart > 0 else 0.0
-        )
+        # The start line: there is none in free mode, so these read zero.
+        if self.free_mode:
+            line_side = along = time_to_start = 0.0
+        else:
+            offset = (pos[0] - course.start_centre[0], pos[1] - course.start_centre[1])
+            along = offset[0] * course.right[0] + offset[1] * course.right[1]
+            along /= cfg.course.start_line_width_m / 2.0
+            line_side = course.line_side_m(pos) / LINE_SCALE_M
+            prestart = cfg.course.prestart_s
+            time_to_start = (
+                max(0.0, prestart - self.t_s) / prestart if prestart > 0 else 0.0
+            )
 
         spin = cfg.boat.spinnaker
         spin_scale = max(spin.hoist_time_s, spin.drop_time_s) if spin else 0.0
@@ -577,8 +629,8 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
             distance / leg_length,
             stbd / leg_length,
             port / leg_length,
-            course.line_side_m(pos) / LINE_SCALE_M,
-            along / (cfg.course.start_line_width_m / 2.0),
+            line_side,
+            along,
             time_to_start,
             float(status is RaceStatus.PRESTART),
             float(status is RaceStatus.OCS),
@@ -611,6 +663,9 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
 
 def _validate(cfg: SimConfig) -> None:
     """Reject settings that make no sense together."""
+    if cfg.mode not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)}, got {cfg.mode!r}")
+    cfg.free.validate()
     if cfg.dt_s <= 0.0:
         raise ValueError(f"dt_s must be > 0, got {cfg.dt_s}")
     if cfg.max_episode_steps < 1:

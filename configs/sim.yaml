@@ -9,6 +9,12 @@
 # The whole file is validated against SimConfig (src/regatta_rl/sim/env.py):
 # a misspelt or unknown key is an error, not a silently ignored line.
 
+# race: start line, countdown, marks, finish (the `course` section).
+# free: open water inside a square area, buoys to reach one after another,
+#       no start and no race rules (the `free` section). The training mode.
+# Override with `--set mode=free`.
+mode: race
+
 dt_s: 0.5                   # simulation timestep
 # 1500 s. Must leave room for the slowest boat: an ideal ILCA race (best VMG
 # all the way, no tacks) takes ~960 s; the J/70 ~720 s, the Nacra 17 ~320 s.
@@ -67,6 +73,16 @@ course:
   # Countdown to the start signal. Real races use 5 minutes; the game's
   # countdown is shorter, and 60 s is a GUESS. Crossing early = OCS.
   prestart_s: 60.0
+
+free:
+  # Free-sailing mode. Schema and rules: src/regatta_rl/sim/free.py.
+  area_m: 1600.0            # side of the square sailing area (as the gusts')
+  edge_margin_m: 150.0      # starts and buoys stay this far inside the edge
+  buoy_count: 3             # buoys per episode, reached one after another
+  buoy_min_m: 150.0         # distance from one buoy (or the start) to the next
+  buoy_max_m: 500.0
+  # Passing this close counts as reaching a buoy (no rounding direction).
+  reach_radius_m: 25.0
 
 reward:
   # Every term is documented in docs/LEARNING.md together with the failure

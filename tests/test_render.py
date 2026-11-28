@@ -301,3 +301,25 @@ def test_the_command_line_records_a_gif(
     )
     assert out.exists()
     assert "5 frames" in capsys.readouterr().out
+
+
+# --- free mode ---------------------------------------------------------------
+
+
+def test_free_mode_draws_the_area_edge_and_the_buoy() -> None:
+    env = _env("mode=free")
+    env.reset(seed=0)
+    frame = _frame(env)
+    half = env.cfg.free.area_m / 2.0
+    assert _pixel(frame, env, (half, 0.0)) == render.LINE  # east edge
+    assert _pixel(frame, env, env.tracker.next_target) == render.MARK
+
+
+def test_free_mode_shows_the_whole_area() -> None:
+    env = _env("mode=free")
+    cam = Renderer(env, SIZE).camera
+    half = env.cfg.free.area_m / 2.0
+    for corner in ((-half, -half), (half, half)):
+        col, row = cam.to_screen(corner)
+        assert 0 <= col < SIZE
+        assert 0 <= row < SIZE

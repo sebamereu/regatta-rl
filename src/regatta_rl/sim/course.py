@@ -76,6 +76,7 @@ Known simplifications (honest list)
 import math
 from dataclasses import dataclass
 from enum import Enum
+from typing import Protocol
 
 #: A position: ``(x, y)`` metres, ``x`` east, ``y`` north.
 Point = tuple[float, float]
@@ -297,6 +298,51 @@ class Course:
         return 0.0 <= beyond <= self.cfg.rounding_zone_m
 
 
+class Tracker(Protocol):
+    """What the environment needs from a mode's rules, race or free sailing.
+
+    :class:`RaceTracker` (race mode) and
+    :class:`~regatta_rl.sim.free.BuoyTracker` (free mode) both provide it,
+    which is why one environment, one reward and one observation serve both.
+    """
+
+    status: RaceStatus
+    leg_index: int
+
+    @property
+    def legs(self) -> list[Leg]:
+        """Every leg, in order."""
+        ...
+
+    @property
+    def start_time_s(self) -> float:
+        """When the start signal is given (``0`` when there is none)."""
+        ...
+
+    @property
+    def current_leg(self) -> Leg | None:
+        """The leg being sailed, or ``None`` when no leg is."""
+        ...
+
+    @property
+    def observed_leg(self) -> Leg:
+        """The leg whose laylines and direction the observation shows."""
+        ...
+
+    @property
+    def next_target(self) -> Point:
+        """Where the boat should be heading now."""
+        ...
+
+    def remaining_m(self, p: Point) -> float:
+        """Distance still to sail from ``p`` (the reward's potential)."""
+        ...
+
+    def update(self, t_s: float, p0: Point, p1: Point) -> list[RaceEvent]:
+        """Apply one timestep in which the boat moved from ``p0`` to ``p1``."""
+        ...
+
+
 class RaceTracker:
     """Applies the race rules to one boat, one timestep at a time.
 
@@ -320,6 +366,16 @@ class RaceTracker:
         if self.status is not RaceStatus.RACING:
             return None
         return self.course.legs[self.leg_index]
+
+    @property
+    def legs(self) -> list[Leg]:
+        """Every leg of the course, in order."""
+        return self.course.legs
+
+    @property
+    def observed_leg(self) -> Leg:
+        """The leg being sailed, or the first one before the start (and after)."""
+        return self.current_leg or self.course.legs[0]
 
     @property
     def next_target(self) -> Point:
