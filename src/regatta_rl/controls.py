@@ -20,12 +20,12 @@ discrete action space one-for-one (:data:`REQUIRED_ACTIONS`), which is what
 makes a policy trained in the simulator mean anything when it is pointed at
 the real game.
 
-Note:
-    The positions shipped in ``configs/controls.yaml`` are **unverified
-    placeholders**. They are filled in during Phase 3, by looking at real
-    screenshots of the game. Until then :meth:`ControlsConfig.validate` with
-    ``require_resolved=True`` fails loudly, which is how Phase 5 refuses to
-    send input it cannot aim.
+Every action in the game has a keyboard shortcut, so the shipped
+``configs/controls.yaml`` uses keys only; click mode stays available for a
+control that ever needs one. A binding can still be left as a placeholder
+(a click with no position yet): :meth:`ControlsConfig.validate` with
+``require_resolved=True`` then fails loudly, which is how Phase 5 refuses to
+send input it cannot aim.
 """
 
 from dataclasses import dataclass, field
@@ -141,9 +141,10 @@ class ControlsConfig:
 
         Raises:
             ValueError: On a missing or unknown action, a key-mode control
-                without a key, an out-of-range click position, a negative
-                hold time, or — when ``require_resolved`` is set — any
-                binding that is still a placeholder.
+                without a key, two actions sharing a key, a kill switch that
+                is also a game key, an out-of-range click position, a
+                negative hold time, or — when ``require_resolved`` is set —
+                any binding that is still a placeholder.
         """
         missing = [name for name in REQUIRED_ACTIONS if name not in self.controls]
         if missing:
@@ -173,6 +174,21 @@ class ControlsConfig:
                         f"{name}: position values are normalised to [0, 1], "
                         f"got {ctl.position}"
                     )
+
+        keys: dict[str, str] = {}
+        for name, ctl in self.controls.items():
+            if ctl.mode is ControlMode.KEY and ctl.key:
+                if ctl.key in keys:
+                    raise ValueError(
+                        f"{name} and {keys[ctl.key]} are both bound to {ctl.key}: "
+                        f"the policy could not tell its actions apart"
+                    )
+                keys[ctl.key] = name
+        if self.kill_switch.key in keys:
+            raise ValueError(
+                f"kill_switch key {self.kill_switch.key} is also bound to "
+                f"{keys[self.kill_switch.key]}: stopping must never steer the boat"
+            )
 
         if require_resolved:
             unresolved = self.unresolved_actions()

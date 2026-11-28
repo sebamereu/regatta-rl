@@ -26,8 +26,9 @@ thing real gameplay data is used for.
 Explicitly **not** done, anywhere in this repo: reading or replaying the
 game's network traffic, WebSocket messages or HTTP API; inspecting or
 calling its JavaScript; reading its memory or files; decompiling anything.
-This is why `configs/controls.yaml` stores click targets as normalised
-viewport coordinates rather than DOM selectors — a selector would be reading
+Every action has a keyboard shortcut in the game, so `configs/controls.yaml`
+binds keys only. If a click is ever needed, it is stored as a normalised
+viewport coordinate rather than a DOM selector — a selector would be reading
 the game's internals, a coordinate is what a human's hand has.
 
 No global screen capture and no global keyboard/mouse control: the agent can

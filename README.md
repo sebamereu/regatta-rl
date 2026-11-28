@@ -29,8 +29,8 @@ that uses it.
   the agent may send to the game, as key presses or normalised viewport
   clicks. Validates that the bindings match the simulator's action space,
   and refuses to hand the live agent a binding that is still a placeholder.
-- `configs/` — `controls.yaml` (real arrow keys, three unmeasured button
-  positions), plus `sim.yaml` and `ppo.yaml` placeholders for Phases 1-2.
+- `configs/` — `controls.yaml` (the game's own keyboard shortcuts, read from
+  its controls screen), plus `sim.yaml` and `ppo.yaml`.
 - Tooling: uv, ruff, mypy `strict` over `src/` **and** `tests/`, pytest,
   pre-commit, GitHub Actions, a CPU-only Dockerfile for the training side.
 
@@ -152,7 +152,7 @@ Nothing tunable is hardcoded. Configs are YAML, loaded either as a plain
 from regatta_rl.controls import load_controls
 
 controls = load_controls()  # validated, placeholders OK
-controls = load_controls(require_resolved=True)  # raises: positions unmeasured
+controls = load_controls(require_resolved=True)  # what the live agent uses
 ```
 
 Any value can be overridden from a command line without editing a file:

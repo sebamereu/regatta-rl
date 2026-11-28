@@ -6,14 +6,16 @@
 #   mode: CLICK  -> click `position: [x, y]`, normalised to [0, 1] of the
 #                   viewport, so a binding survives a window resize
 #
-# STATUS: the two arrow keys are the documented steering controls. The four
-# on-screen buttons are NOT yet measured — `position: null` is a placeholder,
-# filled in during Phase 3 from a real screenshot. Phase 5 refuses to send
-# input while any binding is still null (validate(require_resolved=True)).
+# STATUS: every action has a keyboard shortcut, so all bindings are keys and
+# no click position needs measuring. Source: the game's own controls screen
+# (shown while a race loads), read from a screen recording on 2026-11-28;
+# Space was also confirmed in play by the player.
 #
-# What each button does comes from the player (confirmed in play) and from
-# the RYA/Grafham Water "Virtual Regatta Inshore (eSailing)" guide, March 2020.
-# hold_ms on the steering keys is a guess, also to be measured in Phase 3.
+# Still guesses, to be measured in Phase 3: hold_ms on the steering keys
+# (how far one press turns the boat) and on Space.
+#
+# Not bound on purpose: ArrowUp / ArrowDown zoom the camera. The agent never
+# zooms: Phase 3 fixes one zoom level so every screenshot looks alike.
 #
 # Only keys and viewport clicks appear here, by design: see docs/ETHICS.md.
 
@@ -22,7 +24,7 @@ viewport:
   height: 800
 
 # Pressed to stop autopilot instantly. Handled by the live loop; never sent
-# to the game page.
+# to the game page, so it must not be one of the game's keys.
 kill_switch:
   mode: KEY
   key: Escape
@@ -33,39 +35,39 @@ controls:
     mode: KEY
     key: ArrowLeft
     hold_ms: 120
-    note: "Documented in-game steering control."
+    note: "Game controls screen: 'Gira a sinistra'. hold_ms is a guess."
 
   steer_right:
     mode: KEY
     key: ArrowRight
     hold_ms: 120
-    note: "Documented in-game steering control."
+    note: "Game controls screen: 'Girare a destra'. hold_ms is a guess."
 
   tack_gybe:
-    mode: CLICK
-    position: null
-    note: "RED button. Tacks or gybes automatically, to the same wind angle on
-      the other side (confirmed in play). Position UNVERIFIED — measure in
-      Phase 3. A 'T' key shortcut is reported but unverified; if it works,
-      switch this to mode: KEY."
+    mode: KEY
+    key: KeyT
+    note: "RED button, 'Vira/Stramba Auto'. Tacks or gybes automatically, to
+      the same wind angle on the other side (confirmed in play)."
 
   flap_sails:
-    mode: CLICK
-    position: null
-    note: "YELLOW button. HOLD it to let the sails flap, which slows the boat;
-      mainly used before the start. Position UNVERIFIED — measure in Phase 3,
-      together with how hold_ms should map to holding the button."
+    mode: KEY
+    key: Space
+    hold_ms: 500
+    note: "YELLOW button, labelled 'Issare le vele (tenere premuto)'. Held
+      down, the sails flap and the boat stops (confirmed in play: about
+      0.7 kn before the start). hold_ms = one simulator step (dt_s 0.5);
+      Phase 5 keeps it held while the policy keeps choosing this action."
 
   spinnaker:
-    mode: CLICK
-    position: null
-    note: "BLUE button, on boats that have a spinnaker. Press once to hoist,
-      again to drop; it takes a few seconds either way, so press it before
-      the mark. Position UNVERIFIED — measure in Phase 3."
+    mode: KEY
+    key: Tab
+    note: "BLUE button, 'Cambiare vela Fiocco/Spi': swaps jib and spinnaker,
+      on boats that have one. Takes a few seconds either way. In a browser
+      Tab can also move keyboard focus: check in Phase 5 that the game keeps
+      focus after pressing it."
 
   best_vmg:
-    mode: CLICK
-    position: null
-    note: "Keeps the best VMG angle automatically, but only while the button is
-      green: steering by hand switches it off. Position UNVERIFIED — measure
-      in Phase 3."
+    mode: KEY
+    key: KeyB
+    note: "'Auto Best VMG', a toggle: the button turns green and shows AUTO
+      while on. Steering by hand switches it off."
