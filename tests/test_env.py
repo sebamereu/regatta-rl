@@ -15,6 +15,7 @@ from regatta_rl.sim.env import (
     OBSERVATION,
     RegattaEnv,
     SimConfig,
+    available_courses,
     load_sim_config,
 )
 
@@ -102,8 +103,11 @@ def test_different_seeds_start_the_boat_in_different_places() -> None:
     assert len(starts) == 5
 
 
-def test_every_start_is_behind_the_line_and_at_rest() -> None:
-    env = RegattaEnv()
+@pytest.mark.parametrize("course", available_courses())
+def test_every_start_is_behind_the_line_and_at_rest(course: str) -> None:
+    # Behind the line means on its pre-start side, whichever way it faces:
+    # the Nacra's is crossed sideways, across the wind.
+    env = _env(f"course={course}")
     for seed in range(20):
         env.reset(seed=seed)
         side = env.course.line_side_m((env.boat.x_m, env.boat.y_m))
@@ -144,7 +148,8 @@ def test_the_countdown_runs_down_step_by_step() -> None:
     env = RegattaEnv()
     env.reset(seed=0)
     obs, *_ = env.step(Action.NOTHING)
-    assert _feature(obs, "time_to_start") == pytest.approx(1.0 - 0.5 / 60.0)
+    prestart = env.cfg.course.prestart_s
+    assert _feature(obs, "time_to_start") == pytest.approx(1.0 - 0.5 / prestart)
 
 
 def test_twa_is_encoded_as_sine_and_cosine() -> None:
@@ -159,7 +164,7 @@ def test_twa_is_encoded_as_sine_and_cosine() -> None:
 def test_the_target_bearing_is_relative_to_the_bow() -> None:
     env = _steady_env()
     env.reset(seed=0)
-    _place(env, 0.0, -500.0, heading=0.0, speed=0.0)  # pointing at the line
+    _place(env, 0.0, -300.0, heading=0.0, speed=0.0)  # pointing at the line
     obs, *_ = env.step(Action.FLAP_SAILS)
     assert _feature(obs, "target_bearing_sin") == pytest.approx(0.0, abs=1e-6)
     assert _feature(obs, "target_bearing_cos") == pytest.approx(1.0, abs=1e-6)
@@ -169,11 +174,23 @@ def test_the_target_bearing_is_relative_to_the_bow() -> None:
 def test_vmg_to_target_is_full_speed_when_heading_straight_at_it() -> None:
     env = _steady_env()
     env.reset(seed=0)
-    _place(env, -100.0, -400.0, heading=90.0, speed=6.8)  # line centre dead ahead
+    _place(env, -100.0, -200.0, heading=90.0, speed=6.8)  # line centre dead ahead
     obs, *_ = env.step(Action.NOTHING)
     assert _feature(obs, "vmg_to_target") == pytest.approx(
         _feature(obs, "boat_speed"), rel=1e-3
     )
+
+
+def test_the_kind_of_leg_is_in_the_observation() -> None:
+    # Before the start the observation describes the first leg: a beat on
+    # the windward-leeward course, a reach (with no laylines) on the Nacra's.
+    beat, _ = _env().reset(seed=0)
+    assert (_feature(beat, "leg_upwind"), _feature(beat, "leg_reach")) == (1.0, 0.0)
+    assert _feature(beat, "layline_starboard") != 0.0
+    reach, _ = _env("boat=nacra17").reset(seed=0)
+    assert (_feature(reach, "leg_upwind"), _feature(reach, "leg_reach")) == (0.0, 1.0)
+    assert _feature(reach, "layline_starboard") == 0.0
+    assert _feature(reach, "layline_port") == 0.0
 
 
 def test_the_wind_shift_is_measured_from_the_course_axis() -> None:
@@ -202,7 +219,7 @@ def test_a_clean_start_is_reported_in_info_and_in_the_observation() -> None:
     env.reset(seed=0)
     # Close-hauled on port, 5 m below the line: still behind it at the signal
     # (step 4), across it two steps later.
-    _place(env, 0.0, -405.0, heading=45.0, speed=5.1)
+    _place(env, 0.0, -205.0, heading=45.0, speed=5.1)
     seen: list[str] = []
     for _ in range(8):
         obs, _, _, _, info = env.step(Action.NOTHING)
@@ -215,7 +232,7 @@ def test_a_clean_start_is_reported_in_info_and_in_the_observation() -> None:
 def test_being_over_early_shows_as_ocs() -> None:
     env = _steady_env("course.prestart_s=1.0")
     env.reset(seed=0)
-    _place(env, 0.0, -390.0, heading=45.0, speed=5.1)  # already over
+    _place(env, 0.0, -190.0, heading=45.0, speed=5.1)  # already over
     _, _, _, _, info = env.step(Action.NOTHING)
     obs, _, _, _, info = env.step(Action.NOTHING)
     assert info["events"] == ["ocs"]
@@ -230,7 +247,7 @@ def test_finishing_terminates_the_episode() -> None:
     env.reset(seed=0)
     env.tracker.status = RaceStatus.RACING  # skip to the final leg (test only)
     env.tracker.leg_index = len(env.course.legs) - 1
-    _place(env, 0.0, -398.0, heading=180.0, speed=4.8)  # just above the line
+    _place(env, 0.0, -258.0, heading=180.0, speed=4.8)  # just above the finish
     terminated = False
     for _ in range(5):
         _, _, terminated, truncated, info = env.step(Action.NOTHING)
@@ -273,7 +290,7 @@ def test_the_time_limit_truncates_rather_than_terminates() -> None:
         ("max_episode_steps=0", "max_episode_steps must be >= 1"),
         ("episode.start_behind_min_m=200", "start_behind_min_m <= start_behind_max_m"),
         ("episode.start_heading_noise_deg=90", r"\[0, 90\)"),
-        ("episode.out_of_bounds_m=500", "beyond the furthest start position"),
+        ("episode.out_of_bounds_m=300", "beyond the course"),
     ],
 )
 def test_bad_settings_are_rejected(override: str, message: str) -> None:

@@ -1,57 +1,79 @@
-"""The race course and the race rules: start, mark roundings, finish.
+"""The race course and the race rules: start, legs, mark roundings, finish.
 
-Two parts. :class:`Course` is the geometry: where the start line and the marks
-are, and which legs the race has. :class:`RaceTracker` applies the rules as a
-boat sails: when it has started, whether it was over the line early, when it
-has rounded a mark properly, when it has finished. It reports each of those
-as a :class:`RaceEvent`, which is what the reward (step 5) will pay out on.
+Two parts. :class:`Course` is the geometry: where the start line, the marks
+and the finish line are, and which legs the race has. :class:`RaceTracker`
+applies the rules as a boat sails: when it has started, whether it was over
+the line early, when it has completed a leg, when it has finished. It reports
+each of those as a :class:`RaceEvent`, which is what the reward pays out on.
 
-The course (windward-leeward)
------------------------------
-Laid out along the mean wind direction and centred on ``(0, 0)``:
+A course is data, not code
+--------------------------
+Every course is a file in ``configs/courses/`` (schema:
+:class:`CourseConfig`): a start line, a finish line, named marks, and the
+legs, in order, each naming the mark it goes to. Positions are written
+*relative to the wind*, in metres: ``up`` toward where the wind comes from,
+``right`` to the right when looking upwind. So the whole course turns with
+the wind, as a race committee lays it, and the same file serves any wind
+direction. Two courses ship, both read from recordings of the game:
 
-* the **start line**, ``start_line_width_m`` wide, at right angles to the
-  wind, ``leg_length_m / 2`` downwind of the centre. Its left end looking
-  upwind is the *pin*, its right end the *committee boat*;
-* the **windward mark**, ``leg_length_m / 2`` upwind of the centre;
-* the **leeward mark**, ``leeward_mark_offset_m`` upwind of the start line,
-  used only when ``laps > 1``;
-* the **finish** is the start line, crossed downwind.
+* ``windward_leeward``: most boats. Start upwind, windward mark, down to the
+  gate, up to the windward mark again, down to a finish below the start
+  line: four legs.
+* ``nacra_reaching``: the Nacra 17. A start line parallel to the wind and a
+  short reach to Mark 1, down to the gate, up to Mark 1, round a wing mark,
+  back to the gate, and a reaching finish: six legs.
 
-So ``laps: 1`` is start, windward mark, finish (one upwind leg, one
-downwind), and each extra lap adds a leeward mark and another windward one.
-All marks are left to port, the usual rule.
+Lines
+-----
+The start and finish are :class:`Line` s: a centre, a width, and the
+direction they are crossed in (``toward``). Looking that way, the left end of
+the start line is the *pin* and the right end the *committee boat*. A boat
+crosses a line when it passes between its ends, in that direction.
 
 The start
 ---------
 The race starts ``prestart_s`` after the episode begins. Before that, boats
-manoeuvre freely, on either side of the line. At the start signal:
+manoeuvre freely, on either side of the start line. At the start signal:
 
 * a boat on the **course side** of the line is **OCS** (on course side, over
   early). It must return to the pre-start side before it can start.
 * a boat on the pre-start side starts by **crossing the line**, between its
   two ends, toward the course.
 
-Rounding a mark to port
------------------------
-"Leave the mark to port" means the boat goes round it with the mark always on
-its left. Coming upwind to the windward mark, it passes up the mark's right
-side, turns left across the top, and heads back down. So the test is exact
-and cheap: the mark is rounded when the boat crosses the short line running
-from the mark in the direction it was sailing (upwind for the windward mark,
-downwind for the leeward one), **from right to left**, no further than
-``rounding_zone_m`` from the mark. A boat that sails past and carries on
-never crosses that line, and one that goes round the wrong way crosses it
-the other way. Both are tested.
+Completing a leg
+----------------
+Each leg ends one of three ways:
+
+* **A mark**, rounded to port (the usual rule) or to starboard. "Leave the
+  mark to port" means the boat goes round it with the mark always on its
+  left. So the test is exact and cheap: the mark is rounded when the boat
+  crosses the short line running on from the mark in the direction the leg
+  is sailed, **from right to left** (left to right for starboard), no
+  further than ``rounding_zone_m`` from the mark. A boat that sails past and
+  carries on never crosses that line, and one that goes round the wrong way
+  crosses it the other way. Both are tested.
+* **A gate**: two marks across the wind, ``gate_width_m`` apart. The boat may
+  round either one, which is the point of a gate: it chooses the side.
+  Simplified here: passing between the two marks, in the leg's direction,
+  completes the leg.
+* **The finish line**, crossed in its ``toward`` direction. It is always the
+  last leg.
+
+Upwind, downwind or reach
+-------------------------
+A leg's kind comes from its direction against the mean wind: within 60 deg
+of straight upwind it is an upwind leg (the boat must tack), within 60 deg of
+straight downwind a downwind leg (it gybes, and the spinnaker pays), and
+anything between is a **reach**, sailed straight at the mark. Laylines only
+exist on upwind and downwind legs.
 
 Distance still to sail
 ----------------------
 :meth:`RaceTracker.remaining_m` is how far the boat still has to go to
-finish: to the start line (until it has started), then to the current mark,
-plus every leg after that, mark to mark. The finish and the start are lines,
-so the distance to them is to the nearest point of the line, which is zero
-anywhere along it. The reward's progress term (Phase 1 step 5b) is the
-change in this one number, which is what makes it impossible to farm.
+finish: to the start line (until it has started), then to the current
+target, plus every leg after that, target to target. Lines and gates are
+measured to their nearest point. The reward's progress term is the change in
+this one number, which is what makes it impossible to farm.
 
 Laylines
 --------
@@ -69,46 +91,179 @@ Known simplifications (honest list)
   bow.
 * An OCS boat clears itself by being anywhere on the pre-start side; real
   rules make it sail back round an end of the line.
-* Touching a mark has no penalty, and there is no gate at the leeward mark.
+* A gate is passed through, not rounded; touching a mark has no penalty.
 * The start is judged at the end of the timestep that contains the signal.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol
 
 #: A position: ``(x, y)`` metres, ``x`` east, ``y`` north.
 Point = tuple[float, float]
 
+#: The leg name that means "the finish line" (a mark may not use it).
+FINISH = "finish"
+
+#: Line directions, relative to the wind (see :class:`LineConfig`).
+TOWARD = ("up", "down", "left", "right")
+
+#: Ways to round a mark.
+ROUNDINGS = ("port", "starboard")
+
+#: A leg within this angle of straight upwind is an upwind leg, within it of
+#: straight downwind a downwind leg; anything between is a reach.
+UPWIND_LEG_MAX_DEG = 60.0
+
+
+# --- the course file's schema --------------------------------------------------
+
+
+@dataclass
+class Spot:
+    """A position relative to the wind, in metres.
+
+    Attributes:
+        up: Toward where the wind comes from (negative: downwind).
+        right: To the right when looking upwind (negative: to the left).
+    """
+
+    up: float = 0.0
+    right: float = 0.0
+
+
+@dataclass
+class MarkConfig:
+    """A mark, or a gate of two marks (``courses/<name>.yaml -> marks``).
+
+    Attributes:
+        up: Position toward the wind, in metres.
+        right: Position to the right looking upwind, in metres.
+        gate_width_m: ``0`` for a single mark. More makes it a gate: two
+            marks this far apart, across the wind, centred on the position.
+    """
+
+    up: float = 0.0
+    right: float = 0.0
+    gate_width_m: float = 0.0
+
+
+@dataclass
+class LineConfig:
+    """The start or finish line.
+
+    Attributes:
+        at: The line's centre.
+        width_m: Distance between its two ends.
+        toward: Which way it is crossed, relative to the wind: ``up``,
+            ``down``, ``left`` or ``right`` (as seen looking upwind). The
+            line runs at right angles to that.
+    """
+
+    at: Spot = field(default_factory=Spot)
+    width_m: float = 100.0
+    toward: str = "up"
+
+
+@dataclass
+class LegConfig:
+    """One leg (``courses/<name>.yaml -> legs``).
+
+    Attributes:
+        to: A mark's name, or ``finish``.
+        rounding: ``port`` or ``starboard``. Ignored for gates and the finish.
+    """
+
+    to: str = ""
+    rounding: str = "port"
+
 
 @dataclass
 class CourseConfig:
-    """Course settings, from ``sim.yaml -> course``.
+    """A course file, ``configs/courses/<name>.yaml``.
 
     Attributes:
-        start_line_width_m: Distance between the two ends of the start line.
-        leg_length_m: From the start line's centre to the windward mark.
-        rounding_zone_m: How close to a mark a rounding must happen.
-        leeward_mark_offset_m: How far upwind of the start line the leeward
-            mark is (used when ``laps > 1``).
-        laps: How many times the boat sails to the windward mark.
+        name: Display name.
         prestart_s: Countdown from the start of the episode to the start.
+        rounding_zone_m: How close to a mark a rounding must happen.
+        start: The start line.
+        finish: The finish line.
+        marks: Every mark and gate, by name.
+        legs: The legs, in order; the last one goes to ``finish``.
     """
 
-    start_line_width_m: float = 120.0
-    leg_length_m: float = 800.0
+    name: str = "course"
+    prestart_s: float = 80.0
     rounding_zone_m: float = 40.0
-    leeward_mark_offset_m: float = 50.0
-    laps: int = 1
-    prestart_s: float = 60.0
+    start: LineConfig = field(default_factory=LineConfig)
+    finish: LineConfig = field(default_factory=lambda: LineConfig(toward="down"))
+    marks: dict[str, MarkConfig] = field(default_factory=dict)
+    legs: list[LegConfig] = field(default_factory=list)
+
+
+# --- geometry --------------------------------------------------------------------
 
 
 class LegKind(Enum):
-    """Whether a leg is sailed toward the wind or away from it."""
+    """Whether a leg is sailed toward the wind, away from it, or across it."""
 
     UPWIND = "upwind"
     DOWNWIND = "downwind"
+    REACH = "reach"
+
+
+@dataclass(frozen=True)
+class Line:
+    """A line crossed in one direction: the start, the finish, or a gate.
+
+    Attributes:
+        centre: Its middle.
+        toward: Unit vector: the direction it is crossed in.
+        width_m: Distance between its ends.
+    """
+
+    centre: Point
+    toward: Point
+    width_m: float
+
+    @property
+    def right(self) -> Point:
+        """Unit vector along the line, to the right looking ``toward``."""
+        return (self.toward[1], -self.toward[0])
+
+    @property
+    def left_end(self) -> Point:
+        """The end on the left, looking ``toward`` (the start's pin)."""
+        return _add(self.centre, _along(self.right, -self.width_m / 2.0))
+
+    @property
+    def right_end(self) -> Point:
+        """The end on the right, looking ``toward`` (the committee boat)."""
+        return _add(self.centre, _along(self.right, self.width_m / 2.0))
+
+    def side_m(self, p: Point) -> float:
+        """Signed distance from the line: positive once past it (``toward``)."""
+        return _dot(_sub(p, self.centre), self.toward)
+
+    def along_m(self, p: Point) -> float:
+        """Position along the line from its centre: positive toward the right end."""
+        return _dot(_sub(p, self.centre), self.right)
+
+    def distance_m(self, p: Point) -> float:
+        """Distance to the nearest point of the line (zero anywhere on it)."""
+        half = self.width_m / 2.0
+        along = max(-half, min(half, self.along_m(p)))
+        return _distance(p, _add(self.centre, _along(self.right, along)))
+
+    def crossed(self, p0: Point, p1: Point) -> bool:
+        """Whether moving from p0 to p1 crossed it the right way, between its ends."""
+        s0, s1 = self.side_m(p0), self.side_m(p1)
+        if not s0 < 0.0 <= s1:
+            return False
+        t = s0 / (s0 - s1)
+        crossing = _add(p0, _along(_sub(p1, p0), t))
+        return abs(self.along_m(crossing)) <= self.width_m / 2.0
 
 
 @dataclass(frozen=True)
@@ -116,17 +271,22 @@ class Leg:
     """One leg of the race: where it goes, and how it ends.
 
     Attributes:
-        kind: Upwind or downwind.
-        target_name: ``"windward"``, ``"leeward"`` or ``"finish"``.
-        target: The mark, or the finish line's centre.
-        is_finish: Whether the leg ends by crossing the finish line rather
-            than by rounding a mark.
+        kind: Upwind, downwind or reach.
+        target_name: The mark's name, or ``"finish"``.
+        target: The mark, or the gate's or finish line's centre.
+        is_finish: Whether this leg ends the race.
+        line: The gate or finish line to cross, or ``None`` for a mark to round.
+        heading: Unit vector from the previous target to this one.
+        rounding: ``"port"`` or ``"starboard"``, for a mark.
     """
 
     kind: LegKind
     target_name: str
     target: Point
     is_finish: bool
+    line: Line | None = None
+    heading: Point = (0.0, 1.0)
+    rounding: str = "port"
 
 
 class RaceStatus(Enum):
@@ -155,15 +315,15 @@ class RaceEvent(Enum):
 
 
 class Course:
-    """The geometry of a windward-leeward course.
+    """A course from a :class:`CourseConfig`, laid out for one wind direction.
 
     Args:
-        cfg: Course settings.
+        cfg: The course.
         wind_direction_deg: The mean wind direction (where it comes from).
-            The windward mark is placed in that direction.
+            ``up`` in the course file points that way.
 
     Raises:
-        ValueError: If a setting is out of range.
+        ValueError: If the course is malformed.
     """
 
     def __init__(self, cfg: CourseConfig, wind_direction_deg: float) -> None:
@@ -175,15 +335,12 @@ class Course:
         #: Unit vector to the right, looking upwind.
         self.right: Point = (self.upwind[1], -self.upwind[0])
 
-        half_leg = cfg.leg_length_m / 2.0
-        half_line = cfg.start_line_width_m / 2.0
-        self.start_centre = _along(self.upwind, -half_leg)
-        self.pin = _add(self.start_centre, _along(self.right, -half_line))
-        self.committee_boat = _add(self.start_centre, _along(self.right, half_line))
-        self.windward_mark = _along(self.upwind, half_leg)
-        self.leeward_mark = _add(
-            self.start_centre, _along(self.upwind, cfg.leeward_mark_offset_m)
-        )
+        self.start = self._line(cfg.start)
+        self.finish = self._line(cfg.finish)
+        #: Every mark's buoys, by name: one for a mark, two for a gate.
+        self.marks: dict[str, list[Point]] = {
+            name: self._buoys(mark) for name, mark in cfg.marks.items()
+        }
         self.legs = self._build_legs()
         # _after_leg[k]: from leg k's target to the finish, along the legs.
         self._after_leg = [0.0] * len(self.legs)
@@ -191,17 +348,109 @@ class Course:
             hop = _distance(self.legs[k].target, self.legs[k + 1].target)
             self._after_leg[k] = hop + self._after_leg[k + 1]
         self._from_start_line = (
-            _distance(self.start_centre, self.legs[0].target) + self._after_leg[0]
+            _distance(self.start.centre, self.legs[0].target) + self._after_leg[0]
         )
 
+    # --- building ---------------------------------------------------------------
+
+    def place(self, spot: Spot | MarkConfig) -> Point:
+        """Where a wind-relative position is, in ``(x, y)`` metres."""
+        return _add(_along(self.upwind, spot.up), _along(self.right, spot.right))
+
+    def _direction(self, toward: str) -> Point:
+        return {
+            "up": self.upwind,
+            "down": _along(self.upwind, -1.0),
+            "right": self.right,
+            "left": _along(self.right, -1.0),
+        }[toward]
+
+    def _line(self, cfg: LineConfig) -> Line:
+        return Line(self.place(cfg.at), self._direction(cfg.toward), cfg.width_m)
+
+    def _buoys(self, mark: MarkConfig) -> list[Point]:
+        centre = self.place(mark)
+        if mark.gate_width_m == 0.0:
+            return [centre]
+        half = mark.gate_width_m / 2.0
+        return [
+            _add(centre, _along(self.right, -half)),
+            _add(centre, _along(self.right, half)),
+        ]
+
     def _build_legs(self) -> list[Leg]:
-        windward = Leg(LegKind.UPWIND, "windward", self.windward_mark, False)
-        leeward = Leg(LegKind.DOWNWIND, "leeward", self.leeward_mark, False)
-        finish = Leg(LegKind.DOWNWIND, "finish", self.start_centre, True)
-        return [windward, *([leeward, windward] * (self.cfg.laps - 1)), finish]
+        legs, here = [], self.start.centre
+        for k, leg_cfg in enumerate(self.cfg.legs, start=1):
+            if leg_cfg.to == FINISH:
+                target, line = self.finish.centre, self.finish
+            else:
+                mark = self.cfg.marks[leg_cfg.to]
+                target, line = self.place(mark), None
+                if mark.gate_width_m > 0.0:
+                    up = _dot(_sub(target, here), self.upwind)
+                    if up == 0.0:
+                        raise ValueError(
+                            f"leg {k} goes straight across the wind to gate "
+                            f"{leg_cfg.to!r}: a gate must be sailed up or down to"
+                        )
+                    toward = self.upwind if up > 0.0 else _along(self.upwind, -1.0)
+                    line = Line(target, toward, mark.gate_width_m)
+            length = _distance(here, target)
+            if length == 0.0:
+                raise ValueError(f"leg {k} to {leg_cfg.to!r} has no length")
+            heading = _along(_sub(target, here), 1.0 / length)
+            legs.append(
+                Leg(
+                    kind=self._kind(heading),
+                    target_name=leg_cfg.to,
+                    target=target,
+                    is_finish=leg_cfg.to == FINISH,
+                    line=line,
+                    heading=heading,
+                    rounding=leg_cfg.rounding,
+                )
+            )
+            here = target
+        return legs
+
+    def _kind(self, heading: Point) -> LegKind:
+        cos_limit = math.cos(math.radians(UPWIND_LEG_MAX_DEG))
+        toward_wind = _dot(heading, self.upwind)
+        if toward_wind >= cos_limit - 1e-9:
+            return LegKind.UPWIND
+        if toward_wind <= -cos_limit + 1e-9:
+            return LegKind.DOWNWIND
+        return LegKind.REACH
+
+    # --- queries -----------------------------------------------------------------
+
+    @property
+    def start_centre(self) -> Point:
+        """The start line's centre."""
+        return self.start.centre
+
+    @property
+    def pin(self) -> Point:
+        """The start line's left end, looking toward the course."""
+        return self.start.left_end
+
+    @property
+    def committee_boat(self) -> Point:
+        """The start line's right end, looking toward the course."""
+        return self.start.right_end
+
+    def points(self) -> list[Point]:
+        """Every fixed point of the course: line ends and buoys."""
+        ends = [self.pin, self.committee_boat, self.finish.left_end]
+        ends.append(self.finish.right_end)
+        return ends + [b for buoys in self.marks.values() for b in buoys]
+
+    def extent_m(self) -> float:
+        """How far the course's furthest point is from ``(0, 0)``."""
+        return max(math.hypot(*p) for p in self.points())
 
     def line_side_m(self, p: Point) -> float:
-        """Signed distance from the start/finish line, measured upwind.
+        """Signed distance from the start line.
 
         Args:
             p: A position.
@@ -209,22 +458,7 @@ class Course:
         Returns:
             Positive on the course side, negative on the pre-start side.
         """
-        return _dot(_sub(p, self.start_centre), self.upwind)
-
-    def distance_to_line_m(self, p: Point) -> float:
-        """Distance to the nearest point of the start/finish line.
-
-        Args:
-            p: A position.
-
-        Returns:
-            Metres to the line between the pin and the committee boat: zero
-            anywhere on it, and measured to the nearer end beyond its ends.
-        """
-        offset = _sub(p, self.start_centre)
-        half = self.cfg.start_line_width_m / 2.0
-        along = max(-half, min(half, _dot(offset, self.right)))
-        return _distance(p, _add(self.start_centre, _along(self.right, along)))
+        return self.start.side_m(p)
 
     def remaining_m(self, p: Point, status: RaceStatus, leg_index: int) -> float:
         """How far a boat at ``p`` still has to sail to finish.
@@ -242,56 +476,34 @@ class Course:
         if status is RaceStatus.FINISHED:
             return 0.0
         if status is not RaceStatus.RACING:
-            return self.distance_to_line_m(p) + self._from_start_line
+            return self.start.distance_m(p) + self._from_start_line
         leg = self.legs[leg_index]
-        to_target = (
-            self.distance_to_line_m(p) if leg.is_finish else _distance(p, leg.target)
-        )
+        to_target = leg.line.distance_m(p) if leg.line else _distance(p, leg.target)
         return to_target + self._after_leg[leg_index]
 
-    def crossed_line(self, p0: Point, p1: Point, *, upwind: bool) -> bool:
-        """Whether moving from ``p0`` to ``p1`` crossed the line between its ends.
+    def completed(self, leg: Leg, p0: Point, p1: Point) -> bool:
+        """Whether moving from ``p0`` to ``p1`` completed ``leg``.
+
+        See the module docstring for the three tests.
 
         Args:
-            p0: Position before the step.
-            p1: Position after the step.
-            upwind: ``True`` to test a crossing toward the course (a start),
-                ``False`` for one away from it (a finish).
-
-        Returns:
-            ``True`` if the move crossed the line in that direction, between
-            the pin and the committee boat.
-        """
-        s0, s1 = self.line_side_m(p0), self.line_side_m(p1)
-        if upwind and not (s0 < 0.0 <= s1):
-            return False
-        if not upwind and not (s0 > 0.0 >= s1):
-            return False
-        t = s0 / (s0 - s1)
-        crossing = _add(p0, _along(_sub(p1, p0), t))
-        lateral = _dot(_sub(crossing, self.start_centre), self.right)
-        return abs(lateral) <= self.cfg.start_line_width_m / 2.0
-
-    def rounded_to_port(self, leg: Leg, p0: Point, p1: Point) -> bool:
-        """Whether moving from ``p0`` to ``p1`` completed a port rounding.
-
-        See the module docstring for the test and why it is exact.
-
-        Args:
-            leg: The leg whose mark is being rounded.
+            leg: The leg being sailed.
             p0: Position before the step.
             p1: Position after the step.
 
         Returns:
-            ``True`` if this move completed the rounding.
+            ``True`` if this move completed the leg.
         """
-        upwind_leg = leg.kind is LegKind.UPWIND
-        sailing = self.upwind if upwind_leg else _along(self.upwind, -1.0)
+        if leg.line is not None:
+            return leg.line.crossed(p0, p1)
+        sailing = leg.heading
         right_of_sailing = (sailing[1], -sailing[0])
         s0 = _dot(_sub(p0, leg.target), right_of_sailing)
         s1 = _dot(_sub(p1, leg.target), right_of_sailing)
-        if not (s0 > 0.0 >= s1):
-            return False  # did not cross from the right-hand side to the left
+        if leg.rounding == "starboard":
+            s0, s1 = -s0, -s1
+        if not s0 > 0.0 >= s1:
+            return False  # did not cross from the outside of the turn to the inside
         t = s0 / (s0 - s1)
         crossing = _add(p0, _along(_sub(p1, p0), t))
         beyond = _dot(_sub(crossing, leg.target), sailing)
@@ -426,23 +638,19 @@ class RaceTracker:
             return []
 
         if self.status is RaceStatus.STARTING:
-            if course.crossed_line(p0, p1, upwind=True):
+            if course.start.crossed(p0, p1):
                 self.status = RaceStatus.RACING
                 return [RaceEvent.STARTED]
             return []
 
         leg = self.current_leg
-        if leg is None:
-            return []  # finished
-        if leg.is_finish:
-            if course.crossed_line(p0, p1, upwind=False):
-                self.status = RaceStatus.FINISHED
-                return [RaceEvent.FINISHED]
+        if leg is None or not course.completed(leg, p0, p1):
             return []
-        if course.rounded_to_port(leg, p0, p1):
-            self.leg_index += 1
-            return [RaceEvent.ROUNDED_MARK]
-        return []
+        if leg.is_finish:
+            self.status = RaceStatus.FINISHED
+            return [RaceEvent.FINISHED]
+        self.leg_index += 1
+        return [RaceEvent.ROUNDED_MARK]
 
 
 def bearing_and_distance(origin: Point, target: Point) -> tuple[float, float]:
@@ -517,21 +725,41 @@ def _distance(a: Point, b: Point) -> float:
 
 
 def _validate(cfg: CourseConfig) -> None:
-    """Reject course settings that are out of range."""
-    if cfg.start_line_width_m <= 0.0:
-        raise ValueError(
-            f"start_line_width_m must be > 0, got {cfg.start_line_width_m}"
-        )
-    if cfg.leg_length_m <= 0.0:
-        raise ValueError(f"leg_length_m must be > 0, got {cfg.leg_length_m}")
-    if cfg.rounding_zone_m <= 0.0:
-        raise ValueError(f"rounding_zone_m must be > 0, got {cfg.rounding_zone_m}")
-    if cfg.laps < 1:
-        raise ValueError(f"laps must be >= 1, got {cfg.laps}")
+    """Reject a course that is out of range or does not make sense."""
     if cfg.prestart_s < 0.0:
         raise ValueError(f"prestart_s must be >= 0, got {cfg.prestart_s}")
-    if not 0.0 < cfg.leeward_mark_offset_m < cfg.leg_length_m:
-        raise ValueError(
-            f"leeward_mark_offset_m must be between 0 and leg_length_m "
-            f"({cfg.leg_length_m}), got {cfg.leeward_mark_offset_m}"
-        )
+    if cfg.rounding_zone_m <= 0.0:
+        raise ValueError(f"rounding_zone_m must be > 0, got {cfg.rounding_zone_m}")
+    for name, line in (("start", cfg.start), ("finish", cfg.finish)):
+        if line.width_m <= 0.0:
+            raise ValueError(f"{name}.width_m must be > 0, got {line.width_m}")
+        if line.toward not in TOWARD:
+            raise ValueError(
+                f"{name}.toward must be one of {', '.join(TOWARD)}, got {line.toward!r}"
+            )
+    if FINISH in cfg.marks:
+        raise ValueError(f"{FINISH!r} is the finish line and cannot name a mark")
+    for name, mark in cfg.marks.items():
+        if mark.gate_width_m < 0.0:
+            raise ValueError(
+                f"marks.{name}.gate_width_m must be >= 0, got {mark.gate_width_m}"
+            )
+    if not cfg.legs:
+        raise ValueError("a course needs at least one leg")
+    for k, leg in enumerate(cfg.legs, start=1):
+        last = k == len(cfg.legs)
+        if (leg.to == FINISH) != last:
+            raise ValueError(
+                f"the last leg, and only the last, goes to {FINISH!r} "
+                f"(leg {k} of {len(cfg.legs)} goes to {leg.to!r})"
+            )
+        if leg.to != FINISH and leg.to not in cfg.marks:
+            raise ValueError(
+                f"leg {k} goes to {leg.to!r}, which is not a mark. "
+                f"Marks: {', '.join(cfg.marks) or '(none)'}"
+            )
+        if leg.rounding not in ROUNDINGS:
+            raise ValueError(
+                f"leg {k}: rounding must be one of {', '.join(ROUNDINGS)}, "
+                f"got {leg.rounding!r}"
+            )

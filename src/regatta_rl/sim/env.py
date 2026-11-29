@@ -120,10 +120,17 @@ from numpy.typing import NDArray
 from omegaconf import DictConfig, OmegaConf
 
 from regatta_rl.config import as_structured, config_dir, load_dict
-from regatta_rl.sim.boat import Action, Boat, BoatConfig, SpinnakerState
+from regatta_rl.sim.boat import (
+    DEFAULT_COURSE,
+    Action,
+    Boat,
+    BoatConfig,
+    SpinnakerState,
+)
 from regatta_rl.sim.course import (
     Course,
     CourseConfig,
+    Leg,
     LegKind,
     Point,
     RaceEvent,
@@ -144,6 +151,9 @@ if TYPE_CHECKING:
 SHIFT_SCALE_DEG = 45.0
 #: Distances near the start line are divided by this (metres).
 LINE_SCALE_M = 100.0
+#: Distances to the target and the laylines are divided by this (metres).
+#: One number for every course and mode, so "0.5" always means 400 m.
+DISTANCE_SCALE_M = 800.0
 
 #: The observation vector, in order: ``(name, low, high)``. Phase 4 must
 #: rebuild exactly this vector from screenshots of the game.
@@ -162,9 +172,10 @@ OBSERVATION: tuple[tuple[str, float, float], ...] = (
     # target is the start line's centre, then each mark, then the finish.
     ("target_bearing_sin", -1.0, 1.0),
     ("target_bearing_cos", -1.0, 1.0),
-    ("target_distance", 0.0, 2.0),  # / leg_length_m
+    ("target_distance", 0.0, 2.0),  # / DISTANCE_SCALE_M
     # Signed distance to each layline of the current leg's target (the first
-    # mark before the start): + inside, 0 on it, - overstood. / leg_length_m
+    # leg's before the start): + inside, 0 on it, - overstood. Zero on a
+    # reach, which has no laylines. / DISTANCE_SCALE_M
     ("layline_starboard", -2.0, 2.0),
     ("layline_port", -2.0, 2.0),
     # The start: which side of the line (+ course side), where along it
@@ -177,7 +188,10 @@ OBSERVATION: tuple[tuple[str, float, float], ...] = (
     ("status_ocs", 0.0, 1.0),
     ("status_starting", 0.0, 1.0),
     ("status_racing", 0.0, 1.0),
-    ("leg_upwind", 0.0, 1.0),  # 1 on an upwind leg (and before the start)
+    # The kind of leg being sailed (the first leg's before the start); both
+    # zero on a downwind leg.
+    ("leg_upwind", 0.0, 1.0),
+    ("leg_reach", 0.0, 1.0),
     # Hidden-from-position state that makes the observation Markov.
     ("manoeuvre_remaining", 0.0, 1.0),  # / manoeuvre.duration_s
     ("spinnaker_down", 0.0, 1.0),
@@ -234,26 +248,26 @@ class RewardConfig:
 
 @dataclass
 class SimConfig:
-    """The whole of ``sim.yaml``, validated, with the chosen boat's file merged in.
+    """The whole of ``sim.yaml``, validated, with the boat and course files merged in.
 
     Attributes:
         boat: The boat class (from ``configs/boats/<name>.yaml``).
+        course: The race course (from ``configs/courses/<name>.yaml``).
         dt_s: Length of one timestep, in seconds.
         max_episode_steps: Steps before an episode is truncated.
         episode: Start positions and bounds.
         wind: Wind settings.
-        course: Course settings (race mode).
         reward: Reward weights.
         mode: ``"race"`` or ``"free"`` (see the module docstring).
         free: Free-sailing settings (free mode).
     """
 
     boat: BoatConfig
+    course: CourseConfig
     dt_s: float = 0.5
     max_episode_steps: int = 3000
     episode: EpisodeConfig = field(default_factory=EpisodeConfig)
     wind: WindConfig = field(default_factory=WindConfig)
-    course: CourseConfig = field(default_factory=CourseConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)
     mode: str = "race"
     free: FreeSailConfig = field(default_factory=FreeSailConfig)
@@ -264,6 +278,8 @@ MODES = ("race", "free")
 
 #: Where boat files live, relative to the config directory.
 BOATS_DIR = "boats"
+#: Where course files live, relative to the config directory.
+COURSES_DIR = "courses"
 
 
 def available_boats() -> list[str]:
@@ -272,17 +288,45 @@ def available_boats() -> list[str]:
     Returns:
         Sorted names, e.g. ``["ilca", "j70", "nacra17"]``.
     """
-    return sorted(p.stem for p in (config_dir() / BOATS_DIR).glob("*.yaml"))
+    return _available(BOATS_DIR)
+
+
+def available_courses() -> list[str]:
+    """Names of the course files in ``configs/courses/``, for ``sim.yaml -> course``.
+
+    Returns:
+        Sorted names, e.g. ``["nacra_reaching", "windward_leeward"]``.
+    """
+    return _available(COURSES_DIR)
+
+
+def _available(folder: str) -> list[str]:
+    return sorted(p.stem for p in (config_dir() / folder).glob("*.yaml"))
+
+
+def _named_file(folder: str, name: str) -> DictConfig:
+    """Load ``configs/<folder>/<name>.yaml``, or say which names there are."""
+    path = config_dir() / folder / f"{name}.yaml"
+    if not path.is_file():
+        kind = folder.removesuffix("s")
+        raise FileNotFoundError(
+            f"No {kind} {name!r} in {path.parent}. "
+            f"Available: {', '.join(_available(folder)) or '(none)'}"
+        )
+    return load_dict(path)
 
 
 def load_sim_config(name: str = "sim", overrides: tuple[str, ...] = ()) -> SimConfig:
     """Load and validate ``configs/sim.yaml`` (or another file of the same shape).
 
     ``boat`` in the file names a boat file in ``configs/boats/``, which is
-    merged in its place (a full ``boat:`` mapping also works). Overrides are
-    applied in two rounds, so both kinds work: ``boat=ilca`` picks the file,
-    then ``boat.turn_rate_deg_s=30`` changes a value inside it. Finally, a
-    ``wind.mean_speed_kn`` of ``null`` becomes the boat's reference wind.
+    merged in its place, and ``course`` a course file in
+    ``configs/courses/`` (``null``: the boat's own course, from its file).
+    Full mappings also work. Overrides are applied in rounds, so both kinds
+    work: ``boat=ilca`` picks the file, then ``boat.turn_rate_deg_s=30``
+    changes a value inside it (likewise ``course=...`` and
+    ``course.prestart_s=...``). Finally, a ``wind.mean_speed_kn`` of
+    ``null`` becomes the boat's reference wind.
 
     Args:
         name: Config name or path.
@@ -292,25 +336,31 @@ def load_sim_config(name: str = "sim", overrides: tuple[str, ...] = ()) -> SimCo
         The validated configuration.
 
     Raises:
-        FileNotFoundError: If the boat named has no file; the message lists
-            the boats there are.
+        FileNotFoundError: If the boat or course named has no file; the
+            message lists the ones there are.
     """
-    inside_boat = tuple(o for o in overrides if o.startswith("boat."))
-    rest = tuple(o for o in overrides if not o.startswith("boat."))
+    inside = {
+        section: [o for o in overrides if o.startswith(f"{section}.")]
+        for section in ("boat", "course")
+    }
+    rest = tuple(o for o in overrides if not o.startswith(("boat.", "course.")))
     raw = load_dict(name, rest)
-    boat = raw.get("boat")
-    if isinstance(boat, str):
-        path = config_dir() / BOATS_DIR / f"{boat}.yaml"
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"No boat {boat!r} in {path.parent}. "
-                f"Available: {', '.join(available_boats()) or '(none)'}"
-            )
-        raw.boat = load_dict(path)
-    if inside_boat:
-        raw = cast(
-            DictConfig, OmegaConf.merge(raw, OmegaConf.from_dotlist(list(inside_boat)))
-        )
+
+    def merge(section: str) -> None:
+        nonlocal raw
+        if inside[section]:
+            extra = OmegaConf.from_dotlist(inside[section])
+            raw = cast(DictConfig, OmegaConf.merge(raw, extra))
+
+    if isinstance(raw.get("boat"), str):
+        raw.boat = _named_file(BOATS_DIR, raw.boat)
+    merge("boat")
+    course = raw.get("course")
+    if course is None and raw.get("boat") is not None:
+        course = raw.boat.get("course", DEFAULT_COURSE)
+    if isinstance(course, str):
+        raw.course = _named_file(COURSES_DIR, course)
+    merge("course")
     if raw.get("wind") is None:
         raw.wind = {}
     if raw.wind.get("mean_speed_kn") is None and raw.get("boat") is not None:
@@ -323,9 +373,12 @@ def ideal_race_time_s(cfg: SimConfig) -> float:
 
     For race mode's course (``mode`` is ignored).
 
-    Every leg sailed at the boat's best VMG (with the spinnaker downwind if it
-    is faster) in the mean wind, starting on the signal, from the start
-    line's centre, with no tacks, gybes or shifts.
+    Every leg from target to target at the boat's best speed *toward* it
+    (velocity made good on course, VMC): the best of every true wind angle,
+    with or without the spinnaker, of boat speed times the cosine of the
+    angle between heading and leg. Upwind and downwind that is the best VMG;
+    on a reach, sailing straight at the mark. In the mean wind, starting on
+    the signal from the start line's centre, with no tacks, gybes or shifts.
 
     Args:
         cfg: The simulator settings.
@@ -334,25 +387,31 @@ def ideal_race_time_s(cfg: SimConfig) -> float:
         Seconds from the start of the episode to the finish.
     """
     wind_kn = cfg.wind.mean_speed_kn
-    best = Polar(cfg.boat.polar).optimal_vmg(wind_kn)
-    up_kn, down_kn = best.upwind_vmg_kn, best.downwind_vmg_kn
+    polars = [Polar(cfg.boat.polar)]
     if cfg.boat.spinnaker is not None:
-        down_kn = max(
-            down_kn,
-            Polar(cfg.boat.spinnaker.polar).optimal_vmg(wind_kn).downwind_vmg_kn,
-        )
+        polars.append(Polar(cfg.boat.spinnaker.polar))
+    angles = np.arange(0.0, 180.25, 0.25)
+    speeds = np.array(
+        [max(p.boat_speed(float(a), wind_kn) for p in polars) for a in angles]
+    )
     course = Course(cfg.course, cfg.wind.mean_direction_deg)
     total_s, here = cfg.course.prestart_s, course.start_centre
     for leg in course.legs:
-        vmg_kn = up_kn if leg.kind is LegKind.UPWIND else down_kn
-        leg_m = math.dist(here, leg.target)
-        total_s += leg_m / (vmg_kn * KNOT_IN_M_S)
+        leg_angle = math.degrees(
+            math.acos(max(-1.0, min(1.0, _cos_to_wind(leg, course))))
+        )
+        vmc_kn = float(np.max(speeds * np.cos(np.radians(angles - leg_angle))))
+        total_s += math.dist(here, leg.target) / (vmc_kn * KNOT_IN_M_S)
         here = leg.target
     return total_s
 
 
+def _cos_to_wind(leg: Leg, course: Course) -> float:
+    return leg.heading[0] * course.upwind[0] + leg.heading[1] * course.upwind[1]
+
+
 class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
-    """One boat racing a windward-leeward course, as a Gymnasium environment.
+    """One boat racing a course, or sailing free, as a Gymnasium environment.
 
     Args:
         config: Simulator settings; ``configs/sim.yaml`` if omitted.
@@ -532,14 +591,13 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
 
     def _race_start(self, rng: np.random.Generator) -> tuple[float, float, float]:
         """A random start behind the line, on a beam reach: ``(x, y, heading)``."""
-        cfg, course = self.cfg, self.course
+        cfg, line = self.cfg, self.course.start
         behind = rng.uniform(
             cfg.episode.start_behind_min_m, cfg.episode.start_behind_max_m
         )
-        half_line = cfg.course.start_line_width_m / 2.0
-        along = rng.uniform(-half_line, half_line)
-        x = course.start_centre[0] - course.upwind[0] * behind + course.right[0] * along
-        y = course.start_centre[1] - course.upwind[1] * behind + course.right[1] * along
+        along = rng.uniform(-line.width_m / 2.0, line.width_m / 2.0)
+        x = line.centre[0] - line.toward[0] * behind + line.right[0] * along
+        y = line.centre[1] - line.toward[1] * behind + line.right[1] * along
         tack = 1.0 if rng.uniform() < 0.5 else -1.0
         noise = rng.uniform(
             -cfg.episode.start_heading_noise_deg, cfg.episode.start_heading_noise_deg
@@ -592,20 +650,20 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
 
         # Laylines of the leg being sailed, or of the first leg before the start.
         leg = tracker.observed_leg
-        upwind = leg.kind is LegKind.UPWIND
-        best = boat.active_polar.optimal_vmg(wind.speed_kn)
-        optimal = best.upwind_twa_deg if upwind else best.downwind_twa_deg
-        stbd, port = layline_distances_m(
-            pos, leg.target, wind.direction_deg, optimal, upwind=upwind
-        )
+        upwind, reach = leg.kind is LegKind.UPWIND, leg.kind is LegKind.REACH
+        stbd = port = 0.0
+        if not reach:
+            best = boat.active_polar.optimal_vmg(wind.speed_kn)
+            optimal = best.upwind_twa_deg if upwind else best.downwind_twa_deg
+            stbd, port = layline_distances_m(
+                pos, leg.target, wind.direction_deg, optimal, upwind=upwind
+            )
 
         # The start line: there is none in free mode, so these read zero.
         if self.free_mode:
             line_side = along = time_to_start = 0.0
         else:
-            offset = (pos[0] - course.start_centre[0], pos[1] - course.start_centre[1])
-            along = offset[0] * course.right[0] + offset[1] * course.right[1]
-            along /= cfg.course.start_line_width_m / 2.0
+            along = course.start.along_m(pos) / (course.start.width_m / 2.0)
             line_side = course.line_side_m(pos) / LINE_SCALE_M
             prestart = cfg.course.prestart_s
             time_to_start = (
@@ -615,7 +673,6 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         spin = cfg.boat.spinnaker
         spin_scale = max(spin.hoist_time_s, spin.drop_time_s) if spin else 0.0
         status, spin_state = tracker.status, boat.spinnaker_state
-        leg_length = cfg.course.leg_length_m
 
         values = [
             math.sin(twa),
@@ -626,9 +683,9 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
             shift / SHIFT_SCALE_DEG,
             math.sin(relative),
             math.cos(relative),
-            distance / leg_length,
-            stbd / leg_length,
-            port / leg_length,
+            distance / DISTANCE_SCALE_M,
+            stbd / DISTANCE_SCALE_M,
+            port / DISTANCE_SCALE_M,
             line_side,
             along,
             time_to_start,
@@ -637,6 +694,7 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
             float(status is RaceStatus.STARTING),
             float(status is RaceStatus.RACING),
             float(upwind),
+            float(reach),
             boat.manoeuvre_remaining_s / cfg.boat.manoeuvre.duration_s,
             float(spin_state is SpinnakerState.DOWN),
             float(spin_state is SpinnakerState.HOISTING),
@@ -693,9 +751,9 @@ def _validate(cfg: SimConfig) -> None:
     ):
         if getattr(w, name) > 0.0:
             raise ValueError(f"reward.{name} is a penalty and must be <= 0")
-    furthest_start = cfg.course.leg_length_m / 2.0 + ep.start_behind_max_m
-    if ep.out_of_bounds_m <= furthest_start:
+    furthest = Course(cfg.course, 0.0).extent_m() + ep.start_behind_max_m
+    if ep.out_of_bounds_m <= furthest:
         raise ValueError(
-            f"out_of_bounds_m ({ep.out_of_bounds_m}) must be beyond the furthest "
-            f"start position ({furthest_start} m from the centre)"
+            f"out_of_bounds_m ({ep.out_of_bounds_m}) must be beyond the course and "
+            f"the furthest start position ({furthest:.0f} m from the centre)"
         )

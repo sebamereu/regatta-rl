@@ -1,0 +1,46 @@
+# The Nacra 17's course in the game: a reaching start and a reaching finish.
+# Schema and rules: CourseConfig in src/regatta_rl/sim/course.py. The Nacra's
+# boat file picks it; any boat can race it with `--set course=nacra_reaching`.
+#
+# PROVENANCE: read off the course map in one screen recording of the game
+# (2026-11-28, Nacra 17, "BORDO 0/6" before the start), at roughly 1.7 m per
+# map pixel. The order of legs 4-5 (round the wing mark, then back to the
+# gate) is our reading of the map's dotted route. Check: at the Nacra's
+# speeds this course takes ~5 minutes, as the recorded race did, and the
+# first reach ~12 s (~14 s in the recording).
+#
+# Positions are in metres relative to the wind: `up` toward where it comes
+# from, `right` to the right looking upwind. (0, 0) is the middle.
+#
+#            m1 o <------ start line (along the wind, crossed going left)
+#              /|
+#        wing o |
+#              \|
+#   finish |<- o o gate
+
+name: Nacra reaching
+
+prestart_s: 80.0            # the game's countdown read -01:20 before the start
+rounding_zone_m: 40.0
+
+start:
+  at: {up: 320.0, right: 145.0}
+  width_m: 100.0
+  toward: left              # the pin is the downwind end, the committee boat upwind
+finish:
+  at: {up: -330.0, right: -150.0}
+  width_m: 80.0
+  toward: left
+
+marks:
+  m1: {up: 320.0, right: 0.0}
+  wing: {up: 0.0, right: -320.0}
+  gate: {up: -320.0, right: 0.0, gate_width_m: 100.0}
+
+legs:                       # the game's "BORDO 1/6" ... "6/6"
+  - {to: m1, rounding: port}     # 1 reach
+  - {to: gate}                   # 2 downwind
+  - {to: m1, rounding: port}     # 3 upwind
+  - {to: wing, rounding: port}   # 4 broad reach (downwind)
+  - {to: gate}                   # 5 broad reach (downwind)
+  - {to: finish}                 # 6 reaching finish

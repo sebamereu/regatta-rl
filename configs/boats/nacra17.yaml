@@ -14,6 +14,8 @@
 # of the table (and everything below it) is a GUESS until Phase 4.
 
 name: Nacra 17
+# Its own course in the game: reaching start and finish (configs/courses/).
+course: nacra_reaching
 
 polar:                      # jib
   twa_deg: [0, 40, 45, 54, 65, 80, 95, 110, 130, 150, 165, 180]

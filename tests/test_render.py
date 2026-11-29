@@ -13,8 +13,8 @@ from gymnasium.utils.env_checker import check_env
 
 from regatta_rl.sim import render
 from regatta_rl.sim.boat import Action, SpinnakerState
-from regatta_rl.sim.course import RaceStatus
-from regatta_rl.sim.env import RegattaEnv, load_sim_config
+from regatta_rl.sim.course import LegKind, RaceStatus
+from regatta_rl.sim.env import RegattaEnv, available_courses, load_sim_config
 from regatta_rl.sim.render import (
     Camera,
     Renderer,
@@ -23,6 +23,7 @@ from regatta_rl.sim.render import (
 )
 
 SIZE = 256
+COURSES = available_courses()
 
 
 def _env(*overrides: str, size: int = SIZE) -> RegattaEnv:
@@ -68,10 +69,11 @@ def test_camera_has_north_up_and_east_right() -> None:
     assert cam.px_per_m == pytest.approx(1.0)
 
 
-def test_the_view_contains_the_course_and_every_start_position() -> None:
-    env = _env()
+@pytest.mark.parametrize("course", COURSES)
+def test_the_view_contains_the_course_and_every_start_position(course: str) -> None:
+    env = _env(f"course={course}")
     cam = Renderer(env, SIZE).camera
-    for p in (env.course.windward_mark, env.course.pin, env.course.committee_boat):
+    for p in env.course.points():
         col, row = cam.to_screen(p)
         assert 0 <= col < SIZE
         assert 0 <= row < SIZE
@@ -170,12 +172,35 @@ def test_a_boat_over_the_line_early_is_red() -> None:
     assert _pixel(frame, env, (env.boat.x_m, env.boat.y_m)) == render.BOAT_OCS
 
 
-def test_the_marks_are_drawn() -> None:
+@pytest.mark.parametrize("course", COURSES)
+def test_every_mark_and_gate_buoy_is_drawn(course: str) -> None:
+    env = _env(f"course={course}", size=512)  # big enough to clear the panel
+    env.reset(seed=0)
+    frame = _frame(env)
+    buoys = [b for marks in env.course.marks.values() for b in marks]
+    assert len(buoys) == len(env.course.marks) + 1  # one gate: two buoys
+    for buoy in buoys:
+        assert _pixel(frame, env, buoy) == render.MARK
+
+
+def test_the_finish_line_has_red_ends() -> None:
     env = _env()
     env.reset(seed=0)
     frame = _frame(env)
-    assert _pixel(frame, env, env.course.windward_mark) == render.MARK
-    assert _pixel(frame, env, env.course.leeward_mark) == render.MARK
+    for end in (env.course.finish.left_end, env.course.finish.right_end):
+        assert _pixel(frame, env, end) == render.FINISH
+
+
+def test_a_reach_has_no_laylines() -> None:
+    # The Nacra's first leg is a reach to Mark 1: nothing to tack or gybe for.
+    env = _env("course=nacra_reaching", "wind.gust.enabled=false")
+    env.reset(seed=0)
+    assert env.tracker.observed_leg.kind is LegKind.REACH
+    frame = _frame(env)
+    assert not np.any(np.all(frame == render.LAYLINE, axis=-1))
+    upwind = _env("wind.gust.enabled=false")  # windward-leeward: leg 1 is a beat
+    upwind.reset(seed=0)
+    assert np.any(np.all(_frame(upwind) == render.LAYLINE, axis=-1))
 
 
 def test_gusts_are_drawn_only_when_enabled() -> None:

@@ -136,6 +136,10 @@ class SpinnakerConfig:
     drop_time_s: float = 4.0
 
 
+#: The course a boat races unless its file names another.
+DEFAULT_COURSE = "windward_leeward"
+
+
 @dataclass
 class BoatConfig:
     """One boat class, from a file in ``configs/boats/`` (chosen in ``sim.yaml``).
@@ -152,6 +156,8 @@ class BoatConfig:
         manoeuvre: Tack/gybe settings.
         spinnaker: Spinnaker settings, or ``None`` for a boat without one.
         name: Display name, e.g. ``"ILCA"``.
+        course: The course this class races in the game: a file in
+            ``configs/courses/``, used unless ``sim.yaml`` names another.
     """
 
     polar: PolarConfig
@@ -160,6 +166,7 @@ class BoatConfig:
     manoeuvre: ManoeuvreConfig = field(default_factory=ManoeuvreConfig)
     spinnaker: SpinnakerConfig | None = None
     name: str = "boat"
+    course: str = DEFAULT_COURSE
 
     def top_speed_kn(self) -> float:
         """The fastest speed in the boat's polar tables, at their reference wind.

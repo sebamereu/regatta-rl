@@ -16,8 +16,9 @@
 mode: race
 
 dt_s: 0.5                   # simulation timestep
-# 1500 s. Must leave room for the slowest boat: an ideal ILCA race (best VMG
-# all the way, no tacks) takes ~960 s; the J/70 ~720 s, the Nacra 17 ~320 s.
+# 1500 s. Must leave room for the slowest boat: an ideal race (best speed
+# toward every mark, no tacks, 80 s countdown included) takes ~970 s for the
+# ILCA, ~730 s for the J/70 and ~380 s for the Nacra 17 on its own course.
 # tests/test_boats.py checks every boat keeps 1.5x its ideal race time.
 max_episode_steps: 3000
 
@@ -41,7 +42,9 @@ wind:
   mean_speed_kn: null
   # Slow oscillating shift: the tactical reason to favour one side of a beat.
   # Its starting point in the cycle is random per episode (seeded).
-  shift_amplitude_deg: 12.0
+  # Off (0) by default: the game's wind holds steady through a race. Turn it
+  # on (e.g. 12) to train an agent that copes with shifts.
+  shift_amplitude_deg: 0.0
   shift_period_s: 120.0
   # Circular patches of stronger wind, drifting downwind across the race area.
   gust:
@@ -57,22 +60,12 @@ wind:
 # value with e.g. `--set boat.turn_rate_deg_s=30`.
 boat: j70
 
-course:
-  # Windward-leeward, laid out along the mean wind direction. Schema, rules
-  # and the rounding test: src/regatta_rl/sim/course.py.
-  #   laps: 1 -> start, windward mark, finish (downwind, on the start line)
-  #   laps: 2 -> start, windward, leeward, windward, finish
-  start_line_width_m: 120.0
-  leg_length_m: 800.0       # start line centre to windward mark
-  # A mark counts as rounded only if the boat goes round it, leaving it to
-  # port, within this distance of it. Real racing's zone is 3 hull lengths;
-  # this is wider on purpose, to give a learning agent some slack.
-  rounding_zone_m: 40.0
-  leeward_mark_offset_m: 50.0   # leeward mark this far upwind of the line
-  laps: 1
-  # Countdown to the start signal. Real races use 5 minutes; the game's
-  # countdown is shorter, and 60 s is a GUESS. Crossing early = OCS.
-  prestart_s: 60.0
+# Which course: a file in configs/courses/ (windward_leeward,
+# nacra_reaching). null = the boat's own course, as named in its file: the
+# Nacra 17 races nacra_reaching, every other boat windward_leeward, as in the
+# game. Switch with `--set course=nacra_reaching`; tweak one value with
+# e.g. `--set course.prestart_s=30`.
+course: null
 
 free:
   # Free-sailing mode. Schema and rules: src/regatta_rl/sim/free.py.

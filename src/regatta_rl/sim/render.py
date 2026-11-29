@@ -10,11 +10,13 @@ What a frame shows (north is up, east is right, as in the simulator):
 
 * **Water**, with gust cells as darker patches (more wind ruffles the water,
   which is how sailors spot gusts).
-* **The course**: the start/finish line between the pin (orange) and the
-  committee boat (grey), the marks (yellow), and a ring around the boat's
-  next target. In free mode: the sailing area's edge and the current buoy.
+* **The course**: the start line between the pin (orange) and the
+  committee boat (grey), the finish line (red ends), the marks and gates
+  (yellow), and a ring around the boat's next target. In free mode: the
+  sailing area's edge and the current buoy.
 * **The laylines** of the next target: the two lines from which the boat
-  can reach it at its best-VMG angle without another tack or gybe.
+  can reach it at its best-VMG angle without another tack or gybe. None on
+  a reach, which is sailed straight at the mark.
 * **The boat**, as a triangle pointing where it is heading (red while it is
   over the line early), its **track** so far, and the spinnaker (blue). Out
   of view, it becomes a ring on the nearest edge.
@@ -65,6 +67,7 @@ LAYLINE: Colour = (120, 170, 205)
 LINE: Colour = (235, 235, 235)
 PIN: Colour = (255, 140, 0)
 COMMITTEE: Colour = (150, 150, 150)
+FINISH: Colour = (230, 60, 60)
 MARK: Colour = (250, 215, 30)
 TARGET_RING: Colour = (120, 255, 140)
 TRACK: Colour = (210, 225, 240)
@@ -149,7 +152,7 @@ class Renderer:
         if env.free_mode:
             furthest = cfg.free.area_m / 2.0  # the whole sailing area
         else:
-            furthest = cfg.course.leg_length_m / 2.0 + cfg.episode.start_behind_max_m
+            furthest = env.course.extent_m() + cfg.episode.start_behind_max_m
         self.camera = Camera(size_px, furthest + VIEW_MARGIN_M)
         pygame.font.init()
         self._font = pygame.font.Font(None, max(14, size_px // 32))
@@ -210,13 +213,13 @@ class Renderer:
         env, cam = self.env, self.camera
         boat, tracker = env.boat, env.tracker
         leg = tracker.observed_leg
-        if tracker.status is RaceStatus.FINISHED:
+        if tracker.status is RaceStatus.FINISHED or leg.kind is LegKind.REACH:
             return
         wind = env.wind.at(env.t_s, boat.x_m, boat.y_m)
         best = boat.active_polar.optimal_vmg(wind.speed_kn)
         upwind = leg.kind is LegKind.UPWIND
         twa = best.upwind_twa_deg if upwind else best.downwind_twa_deg
-        length = env.cfg.course.leg_length_m
+        length = 3.0 * cam.half_extent_m  # past the edge of the view
         tx, ty = leg.target
         for tack_sign in (1.0, -1.0):
             # A boat on this layline sails this heading, toward the target;
@@ -254,8 +257,14 @@ class Renderer:
         pygame.draw.rect(
             surface, COMMITTEE, pygame.Rect(committee[0] - 5, committee[1] - 5, 11, 11)
         )
-        for mark in (course.windward_mark, course.leeward_mark):
-            pygame.draw.circle(surface, MARK, cam.to_screen(mark), 6)
+        finish = course.finish
+        ends = cam.to_screen(finish.left_end), cam.to_screen(finish.right_end)
+        pygame.draw.line(surface, LINE, *ends, 2)
+        for x, y in ends:
+            pygame.draw.rect(surface, FINISH, pygame.Rect(x - 4, y - 4, 9, 9))
+        for buoys in course.marks.values():
+            for buoy in buoys:
+                pygame.draw.circle(surface, MARK, cam.to_screen(buoy), 6)
 
     def _draw_track(self, surface: pygame.Surface) -> None:
         points = [self.camera.to_screen(p) for p in self.env.track]

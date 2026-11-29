@@ -1,0 +1,47 @@
+# Windward-leeward: the course most boats race in the game (every class
+# except the Nacra 17). Schema and rules: CourseConfig in
+# src/regatta_rl/sim/course.py. Chosen by the boat file's `course:`, or with
+# `--set course=windward_leeward`.
+#
+# PROVENANCE: the SHAPE is as described by the user from the game (2026-11-29):
+# start upwind from a line at right angles to the wind, 4 legs, a gate at the
+# bottom, and the finish below the start line. The DISTANCES are a GUESS,
+# sized so that the slowest boat (the ILCA) finishes inside the episode.
+#
+# Positions are in metres relative to the wind: `up` toward where it comes
+# from, `right` to the right looking upwind. (0, 0) is the middle of the
+# course; the whole course turns with the wind.
+#
+#            windward  o
+#                      |
+#                      |
+#              gate  o   o
+#   start  pin o-----------# committee boat     (crossed going up)
+#   finish       #-------#                      (crossed going down)
+
+name: Windward-leeward
+
+prestart_s: 80.0            # the game's countdown read -01:20 before a start
+# A mark counts as rounded only if the boat goes round it the right way,
+# within this distance of it. Real racing's zone is 3 hull lengths; this is
+# wider on purpose, to give a learning agent some slack.
+rounding_zone_m: 40.0
+
+start:
+  at: {up: -200.0, right: 0.0}
+  width_m: 120.0
+  toward: up
+finish:
+  at: {up: -260.0, right: 0.0}
+  width_m: 80.0
+  toward: down
+
+marks:
+  windward: {up: 200.0, right: 0.0}
+  gate: {up: -170.0, right: 0.0, gate_width_m: 60.0}
+
+legs:
+  - {to: windward, rounding: port}   # 1 upwind
+  - {to: gate}                       # 2 downwind, round either gate mark
+  - {to: windward, rounding: port}   # 3 upwind
+  - {to: finish}                     # 4 downwind, past the gate to the finish

@@ -16,6 +16,7 @@ episodes end are written up. The *(Phase N)* rows below are still to come.
 | Making the state Markov | `manoeuvre_remaining`, `spinnaker_timer` in `env.py` | [below](#the-mdp-now-in-code) |
 | Observation design | `OBSERVATION` in `env.py` | [below](#designing-the-observation) |
 | Normalising per boat, generalisation | `configs/boats/`, `RegattaEnv.speed_scale_kn` | [below](#one-simulator-many-boats) |
+| Environment as data, not code | `configs/courses/`, `CourseConfig` in `course.py` | [below](#courses-are-data) |
 | Reward shaping, potential-based | `RegattaEnv._reward_terms`, `RaceTracker.remaining_m` | [below](#reward-shaping-and-the-exploit-i-nearly-shipped) |
 | Episode termination vs truncation | `RegattaEnv.step` in `env.py` | [below](#when-an-episode-ends-terminated-vs-truncated) |
 | Heuristic baseline (why you need one) | `agents/heuristic.py` | Phase 2 |
@@ -56,7 +57,7 @@ part: what happens next depends only on *now*, not on how you got here.
 | MDP part | In this repo |
 |---|---|
 | State | the boat, the wind field, the race tracker, the clock |
-| Observation | 26 floats, `OBSERVATION` in `env.py` |
+| Observation | 27 floats, `OBSERVATION` in `env.py` |
 | Action | `Action`, 7 values, a `Discrete(7)` space |
 | Transition | `RegattaEnv.step()`, which advances everything by `dt_s` = 0.5 s |
 | Reward | `RegattaEnv._reward_terms()`, weights in `configs/sim.yaml` |
@@ -242,13 +243,48 @@ That is **domain randomisation**, and it is also the plan for Phase 4's
 sim-to-real gap, where the "random boat" becomes "a polar that might be a
 little wrong". Phase 2 starts with one boat, because one is easier to debug.
 
-**A side effect: time limits depend on the boat.** A perfect ILCA race on
-this course takes about 960 s; the first time limit was 1000 s. With real
+**A side effect: time limits depend on the boat.** A perfect ILCA race
+took about 960 s on the first course; the first time limit was 1000 s. With real
 tacks the dinghy could never finish, so it would never see the finish
 bonus, and an RL agent cannot learn to reach a reward it never receives.
 `max_episode_steps` is now 3000 (1500 s), and a test requires every boat to
 have at least 1.5 times its ideal race time (`ideal_race_time_s` in
 `env.py`).
+
+## Courses are data
+
+The first simulator had one course, built in code: a windward mark straight
+upwind of the start, a finish on the start line. The game, as recorded,
+has two shapes: most boats race up and down through a gate and finish below
+the start line, and the Nacra 17 starts on a reach, rounds a wing mark and
+finishes on a reach. Hard-coding a second shape would have meant a second
+code path, and a third for the next course.
+
+So a course is now a file in `configs/courses/`: a start line, a finish
+line, named marks (a mark with a width is a gate), and the list of legs.
+Positions are written **relative to the wind** (`up`, `right`), which is
+how a race committee lays a course, and why the same file works for any
+wind direction. The rules code knows only three ways to end a leg (round a
+mark, pass a gate, cross the finish), and every test of them runs on any
+course.
+
+**What this changes for the agent.** An RL policy only ever sees its
+observation, so anything a course changes must either be in it or not
+matter. Two things were added or changed:
+
+* **The kind of leg.** A *reach* (sailed straight at the mark: no tacking,
+  no laylines) is neither upwind nor downwind, so the observation gained a
+  `leg_reach` flag beside `leg_upwind`, and the layline features read zero
+  on a reach.
+* **One distance scale for every course.** Distances used to be divided by
+  the course's leg length, so "0.5" meant 400 m on one course and something
+  else on the next. A feature that means different things in different
+  episodes is noise to a network. They are now divided by a fixed 800 m.
+
+**Why it pays off later.** Training on more than one course (or a course
+whose marks move a little each episode) is another form of domain
+randomisation: an agent that has only ever seen one course learns that
+course, not sailing.
 
 ## Free mode: the first rung of a curriculum
 
@@ -266,7 +302,7 @@ the agent still has to learn tacking, laylines, best VMG and the spinnaker.
 **The design choice that makes it work: one observation for both modes.**
 A policy is a function of its inputs. If free mode and race mode fed it
 different vectors, nothing learned in one would transfer to the other.
-So free mode produces exactly the race's 26 numbers: the buoy plays the
+So free mode produces exactly the race's 27 numbers: the buoy plays the
 role of the next mark, the status reads "racing", and the three start-line
 features read zero. `tests/test_free.py` checks the two observation spaces
 are identical. Under the hood both modes' rules share one interface

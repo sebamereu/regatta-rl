@@ -54,7 +54,7 @@ def test_sailing_straight_at_the_mark_pays_one_per_metre() -> None:
     env = _steady_env()
     env.reset(seed=0)
     _racing(env)
-    _place(env, -300.0, 400.0, heading=90.0, speed=6.8)  # mark dead ahead, east
+    _place(env, -300.0, 200.0, heading=90.0, speed=6.8)  # mark dead ahead, east
     metres = 6.8 * KNOT_IN_M_S * 0.5
     assert _terms(env, Action.NOTHING)["progress"] == pytest.approx(metres, rel=1e-3)
 
@@ -63,7 +63,7 @@ def test_sailing_away_from_the_mark_costs_one_per_metre() -> None:
     env = _steady_env()
     env.reset(seed=0)
     _racing(env)
-    _place(env, -300.0, 400.0, heading=270.0, speed=6.8)  # mark dead astern
+    _place(env, -300.0, 200.0, heading=270.0, speed=6.8)  # mark dead astern
     metres = 6.8 * KNOT_IN_M_S * 0.5
     assert _terms(env, Action.NOTHING)["progress"] == pytest.approx(-metres, rel=1e-3)
 
@@ -94,7 +94,7 @@ def test_hanging_back_before_the_start_is_not_free() -> None:
     # of it in total. Here, sailing away from the line costs reward at once.
     env = _steady_env()
     env.reset(seed=0)
-    _place(env, 0.0, -450.0, heading=180.0, speed=4.8)  # running away from it
+    _place(env, 0.0, -250.0, heading=180.0, speed=4.8)  # running away from it
     assert _terms(env, Action.NOTHING)["progress"] < 0.0
 
 
@@ -103,7 +103,7 @@ def test_approaching_the_line_before_the_start_pays() -> None:
     # earns progress that has to be given back if the boat is over early.
     env = _steady_env()
     env.reset(seed=0)
-    _place(env, -100.0, -450.0, heading=45.0, speed=5.1)
+    _place(env, -100.0, -250.0, heading=45.0, speed=5.1)
     assert _terms(env, Action.NOTHING)["progress"] > 0.0
 
 
@@ -151,7 +151,7 @@ def test_a_tack_is_charged_once_however_often_it_is_pressed() -> None:
 def test_being_over_early_is_penalised_at_the_signal() -> None:
     env = _steady_env("course.prestart_s=1.0")
     env.reset(seed=0)
-    _place(env, 0.0, -390.0, heading=45.0, speed=5.1)  # over the line
+    _place(env, 0.0, -190.0, heading=45.0, speed=5.1)  # over the line
     assert _terms(env, Action.NOTHING)["ocs"] == 0.0  # 0.5 s: before the signal
     assert _terms(env, Action.NOTHING)["ocs"] == pytest.approx(-20.0)  # 1.0 s
 
@@ -172,7 +172,7 @@ def test_finishing_pays_the_finish_bonus() -> None:
     env.reset(seed=0)
     env.tracker.status = RaceStatus.RACING
     env.tracker.leg_index = len(env.course.legs) - 1
-    _place(env, 0.0, -398.0, heading=180.0, speed=4.8)
+    _place(env, 0.0, -258.0, heading=180.0, speed=4.8)  # just above the finish
     for _ in range(5):
         _, _, terminated, _, info = env.step(Action.NOTHING)
         if terminated:

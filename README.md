@@ -84,7 +84,8 @@ flowchart LR
       Dockerfile, YAML configs, control-binding layer with validation.
 - [ ] **Phase 1 — sailing simulator.** 2D physics: wind field with shifts
       and gusts, polar diagram, no-go zone, tack/gybe speed loss,
-      windward-leeward course. Gymnasium env with seven discrete actions
+      the game's courses as data files (windward-leeward with a gate; the
+      Nacra's reaching course). Gymnasium env with seven discrete actions
       matching the game. pygame renderer for GIFs. Unit tests on the physics.
 - [ ] **Phase 2 — RL baselines.** Heuristic VMG+layline sailor to beat,
       then PPO (main) and DQN (comparison) via stable-baselines3, with a

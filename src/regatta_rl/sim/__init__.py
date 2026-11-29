@@ -12,9 +12,9 @@ millions of steps on a laptop CPU. It is built one component at a time:
   gybes, flapping, the spinnaker and best VMG, and
   :class:`~regatta_rl.sim.boat.Action`, the seven actions. Each boat class
   (ILCA, J/70, Nacra 17, ...) is a file in ``configs/boats/``.
-* :mod:`regatta_rl.sim.course` — the windward-leeward course and the race
-  rules: the start (and being over early), rounding marks to port, the
-  finish, and laylines.
+* :mod:`regatta_rl.sim.course` — the race courses (each a file in
+  ``configs/courses/``) and the race rules: the start (and being over
+  early), rounding marks, gates, the finish, and laylines.
 * :mod:`regatta_rl.sim.free` — free-sailing mode, the training ground: a
   square sailing area and buoys to reach, with no start and no race rules.
 * :mod:`regatta_rl.sim.env` — :class:`~regatta_rl.sim.env.RegattaEnv`, the
