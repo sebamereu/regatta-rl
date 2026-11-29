@@ -19,26 +19,91 @@ that uses it.
 
 ## Current state
 
-**Phase 0 of 6: scaffold only.** What is actually implemented right now:
+**Phase 1 of 6: the sailing simulator.** No agent has been trained yet.
+What exists is the world it will learn in, built from recordings of the
+game, and a way to sail that world yourself with the game's own keys.
 
-- `src/regatta_rl/config.py` — YAML config loading, either unvalidated or
-  merged onto a dataclass schema so a typo raises at load time instead of
-  silently changing an experiment. Dotted-path CLI overrides
-  (`wind.mean_speed_kn=12`).
-- `src/regatta_rl/controls.py` — the control map: the complete set of inputs
-  the agent may send to the game, as key presses or normalised viewport
-  clicks. Validates that the bindings match the simulator's action space,
-  and refuses to hand the live agent a binding that is still a placeholder.
-- `configs/` — `controls.yaml` (the game's own keyboard shortcuts, read from
-  its controls screen), plus `sim.yaml` and `ppo.yaml`.
-- Tooling: uv, ruff, mypy `strict` over `src/` **and** `tests/`, pytest,
-  pre-commit, GitHub Actions, a CPU-only Dockerfile for the training side.
+<table>
+  <tr>
+    <td><img src="docs/examples/course_windward_leeward.png" width="360" alt="Windward-leeward course: start line, gate, windward mark, finish line below the start, laylines from the windward mark"></td>
+    <td><img src="docs/examples/course_nacra_reaching.png" width="360" alt="The Nacra 17's course: start line along the wind, Mark 1, wing mark, gate, finish line"></td>
+  </tr>
+  <tr>
+    <td>Windward-leeward (every boat but the Nacra): start upwind, windward
+    mark, gate, windward mark, finish below the start line.</td>
+    <td>The Nacra 17's course, read off the game's course map: reaching
+    start, Mark 1, gate, Mark 1, wing mark, gate, reaching finish.</td>
+  </tr>
+</table>
 
-**Not implemented yet:** the simulator, the policies, perception, the
-sim-to-real bridge, the live agent — i.e. everything the diagram below
-describes. There are no results in this README because nothing has been
-measured yet; the numbers go here as each phase lands, including the ones
-that disappoint.
+Both frames are the moment before the start: the boat (white) behind the
+line, its next target ringed in green, the wind arrow top right. Regenerate
+them with `uv run python -m regatta_rl.sim.render --set boat=nacra17 --seed 1
+--out course.png`.
+
+What is implemented, in `src/regatta_rl/sim/`:
+
+- `wind.py`: the wind field. Mean direction and speed, an optional slow
+  oscillating shift (off by default: the game's wind holds steady through a
+  race) and optional gust cells drifting downwind.
+- `polar.py`: polar diagrams. Boat speed from true wind angle and speed,
+  the no-go zone, the best-VMG angles.
+- `boat.py`: boat dynamics and the **seven actions**, one-for-one with the
+  game's controls: steer left, steer right, tack/gybe, flap the sails (the
+  brake), spinnaker, best-VMG autopilot, do nothing. Turn rate, inertia,
+  speed lost in a manoeuvre, spinnaker hoist and drop time.
+- `course.py` and `configs/courses/`: **courses as data**, positioned
+  relative to the wind. The rules: the countdown, being over early (OCS),
+  rounding marks to port or starboard, gates, the finish, laylines.
+- `free.py`: free-sailing mode, the first rung of the training curriculum.
+  Open water inside a square, three random buoys, no race rules.
+- `env.py`: the Gymnasium environment. 27 observed numbers, all relative
+  (rotate the course and the observation does not change, which a test
+  checks), a reward whose progress term cannot be farmed, and time limits
+  that truncate rather than terminate. Passes Gymnasium's own `check_env`.
+- `render.py`: top-down pygame renderer, GIF and PNG output.
+- `play.py`: sail the simulator yourself, with the keys bound in
+  `configs/controls.yaml`, the same ones the game uses.
+- `configs/boats/`: ILCA, J/70 and Nacra 17. Each boat class is one file,
+  and the observation is scaled per boat so one policy can read them all.
+
+The yardstick for Phase 2 is the time of a *perfect* race: every leg at the
+boat's best speed toward the mark, no tacks, no gybes, starting on the gun.
+No agent can reach it, but it shows how far a trained one is from perfect.
+
+| Boat | Course | Legs | Wind | Ideal race, from the gun |
+|---|---|---|---|---|
+| ILCA | windward-leeward | 4 | 10 kn | 888 s |
+| J/70 | windward-leeward | 4 | 10 kn | 652 s |
+| Nacra 17 | Nacra reaching | 6 | 22 kn | 302 s (the recorded race: about 5 min) |
+
+```bash
+uv run python -c "from regatta_rl.sim.env import *
+for b in available_boats():
+    c = load_sim_config(overrides=(f'boat={b}',))
+    print(b, round(ideal_race_time_s(c) - c.course.prestart_s))"
+```
+
+**What these numbers are not.** Until Phase 4 they describe the simulator,
+not the game:
+
+- The ILCA and J/70 polars are guesses. The Nacra 17's is fitted to four
+  HUD readings from a single recorded race. Calibration against recorded
+  gameplay is Phase 4's job.
+- The shape of the windward-leeward course comes from the game; its
+  distances are a guess, sized so that the slowest boat can finish.
+- Each boat has one polar table, scaled to other wind speeds by a power
+  law, so its best angles never change with the wind. Real polars, and
+  probably the game's, sail lower in light air.
+- A boat is a point. A gate is passed through, not rounded. There are no
+  opponents yet, so no right-of-way rules and no penalties.
+
+448 tests cover the simulator. The tests were themselves checked by
+breaking the code on purpose and confirming that a test failed; the bugs
+the tests missed became new tests.
+
+**Not implemented yet:** the policies (Phase 2), perception, the
+sim-to-real bridge and the live agent.
 
 ## Architecture
 
@@ -82,11 +147,12 @@ flowchart LR
 
 - [x] **Phase 0 — repo scaffold.** uv/ruff/mypy/pytest/pre-commit, CI,
       Dockerfile, YAML configs, control-binding layer with validation.
-- [ ] **Phase 1 — sailing simulator.** 2D physics: wind field with shifts
+- [x] **Phase 1 — sailing simulator.** 2D physics: wind field with shifts
       and gusts, polar diagram, no-go zone, tack/gybe speed loss,
       the game's courses as data files (windward-leeward with a gate; the
       Nacra's reaching course). Gymnasium env with seven discrete actions
-      matching the game. pygame renderer for GIFs. Unit tests on the physics.
+      matching the game. pygame renderer for GIFs, a keyboard script to
+      sail it yourself, and a free-sailing training mode.
 - [ ] **Phase 2 — RL baselines.** Heuristic VMG+layline sailor to beat,
       then PPO (main) and DQN (comparison) via stable-baselines3, with a
       steady-wind → shifts → gusts → opponents curriculum. Results table:
@@ -107,11 +173,18 @@ flowchart LR
 ## Project layout
 
 ```
-configs/            YAML: controls, simulator, PPO hyperparameters
+configs/
+  boats/            one file per boat class: polar, handling, spinnaker
+  courses/          one file per course: lines, marks, gates, legs
+  sim.yaml          simulator: mode, wind, episode, reward
+  controls.yaml     the game's keyboard shortcuts, one per action
+  ppo.yaml          PPO hyperparameters (Phase 2)
 docs/
   ETHICS.md         the rules this project operates under
   LEARNING.md       RL concepts, explained against this repo's code
+  examples/         README images
 src/regatta_rl/     the package (one package, qualified imports only)
+  sim/              the simulator (see "Current state")
 tests/              pytest suite, run on every push
 Dockerfile          simulator + training, CPU-only
 ```
@@ -140,6 +213,19 @@ uv sync --extra perception   # Phase 3: ultralytics, supervision, onnxruntime
 uv sync --extra live         # Phase 3/5: playwright
 ```
 
+### Sail the simulator yourself
+
+```bash
+uv sync --extra sim --extra render
+uv run python -m regatta_rl.sim.play                          # J/70, race
+uv run python -m regatta_rl.sim.play --set boat=nacra17       # its own course
+uv run python -m regatta_rl.sim.play --set mode=free --set boat=ilca
+```
+
+The game's keys: arrows steer, T tacks or gybes, Space (held) flaps the
+sails, Tab hoists or drops the spinnaker, B toggles best VMG. R restarts and
+Esc quits. `--speed` changes how fast time runs (2x by default).
+
 On Linux, `torch` resolves to the CPU build via an explicit index — the
 default PyPI wheel is the CUDA one, which is 2.5 GB this project can never
 use. On Apple Silicon the default wheel already covers CPU and MPS.
@@ -162,6 +248,17 @@ Any value can be overridden from a command line without editing a file:
 from regatta_rl.config import load_dict
 
 cfg = load_dict("sim", overrides=["wind.mean_speed_kn=18", "wind.gust.enabled=true"])
+```
+
+The simulator's loader also resolves the boat and course files, so a boat
+or course is picked, or tweaked, the same way:
+
+```python
+from regatta_rl.sim.env import load_sim_config
+
+cfg = load_sim_config(
+    overrides=("boat=ilca", "course=nacra_reaching", "course.prestart_s=30")
+)
 ```
 
 Set `REGATTA_RL_CONFIG_DIR` to point the loader somewhere else (Docker, or a
@@ -208,6 +305,37 @@ section is meant to include the things that did not work.
   constrained by what OmegaConf can resolve, not only by what Python accepts:
   `X | None` needs OmegaConf >= 2.4, so that floor is a correctness pin
   rather than housekeeping.
+- **Phase 1:**
+  - **Watching the game beat guessing.** My first simulator had one slow
+    keelboat, a two-leg course and a 60 s countdown. A few minutes of
+    screen recording showed a foiling catamaran almost twice as fast
+    downwind as upwind, a six-leg course with a reaching start, an 80 s
+    countdown, and a key for every button. Each of those is now data
+    (`configs/boats/`, `configs/courses/`), not code, so the next surprise
+    is a new file.
+  - **The reward exploit I nearly shipped.** My first design paid progress
+    only from the gun. Worked through before coding, that pays a boat for
+    sitting further back at the start: it has more distance left to
+    collect. Paying the change in "distance still to sail" at every step
+    (potential-based shaping, Ng et al. 1999) closes this kind of exploit by
+    construction. Details in
+    [docs/LEARNING.md](docs/LEARNING.md#reward-shaping-and-the-exploit-i-nearly-shipped).
+  - **Scales are part of what an observation means.** Dividing distances by
+    the course's leg length made "0.5" mean different distances on
+    different courses, which is noise to a network. Distances now use one
+    fixed scale. Speeds use a scale per boat, so "0.8" means 80% of what
+    *this* boat can do.
+  - **Time limits depend on the boat.** A perfect ILCA race took about
+    960 s, and the time limit was 1000 s, so with real tacks the dinghy
+    could never finish, and an agent cannot learn to reach a reward it
+    never sees. A test now requires 1.5x the ideal race time for every
+    boat.
+  - **Breaking code on purpose finds missing tests.** Some deliberate bugs
+    went uncaught (the boundary between an upwind leg
+    and a reach; where boats start behind a start line that runs along the
+    wind), and those became tests. Once, a deliberate bug made the test
+    run hang. That exposed a real one: the play script's end-of-race screen
+    ignored its step limit.
 
 ## License
 

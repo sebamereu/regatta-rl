@@ -348,3 +348,12 @@ def test_free_mode_shows_the_whole_area() -> None:
         col, row = cam.to_screen(corner)
         assert 0 <= col < SIZE
         assert 0 <= row < SIZE
+
+
+def test_the_command_line_saves_a_still_of_the_course(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "course.png"
+    render.main(["--out", str(out), "--size", "160", "--set", "boat=nacra17"])
+    assert iio.imread(out).shape == (160, 160, 3)
+    assert "Nacra reaching, Nacra 17" in capsys.readouterr().out

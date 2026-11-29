@@ -5,8 +5,10 @@ and RL is new to me. This file explains each concept once, properly, against
 the code in this repo that uses it. It grows one section per phase, and it is
 written for the version of me that starts the next phase.
 
-Status: **Phase 1**: the MDP, observation design, reward shaping, and how
-episodes end are written up. The *(Phase N)* rows below are still to come.
+Status: **Phase 1 complete.** The MDP, observation design, reward shaping,
+generalising across boats and courses, the first curriculum rung, and how
+episodes end are written up. The *(Phase N)* rows below come with their
+phases.
 
 ## Concept map
 

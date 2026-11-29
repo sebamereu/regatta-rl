@@ -475,10 +475,12 @@ def random_policy(seed: int | None = None) -> Policy:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Record one random-policy episode to a GIF.
+    """Record one random-policy episode to a GIF, or save one still frame.
 
     Example: ``uv run python -m regatta_rl.sim.render --seed 3 --out
-    runs/gifs/random.gif``.
+    runs/gifs/random.gif``. With an ``--out`` ending in ``.png``, only the
+    first frame (the boat waiting behind the start line) is saved: a picture
+    of the course, as in the README.
 
     Args:
         argv: Command-line arguments; ``sys.argv`` if omitted.
@@ -504,6 +506,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         render_mode="rgb_array",
         render_size_px=args.size,
     )
+    if args.out.suffix == ".png":
+        env.reset(seed=args.seed)
+        frame = env.render()
+        env.close()
+        assert frame is not None  # rgb_array mode always returns one
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        iio.imwrite(args.out, frame)
+        print(f"{env.cfg.course.name}, {env.cfg.boat.name} -> {args.out}")
+        return
     frames = record_episode(
         env, random_policy(args.seed), seed=args.seed, every=args.every
     )
