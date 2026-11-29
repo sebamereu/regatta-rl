@@ -12,7 +12,8 @@ The project is built in phases, each self-contained:
   observation vector the simulator produces.
 * Phase 5 ``regatta_rl.live`` — the live loop, advisor mode by default.
 
-Only ``config`` and ``controls`` exist so far; see the roadmap in README.md.
+So far: ``config``, ``controls``, ``sim`` and the heuristic in ``agents``; see
+the roadmap in README.md.
 """
 
 __version__ = "0.1.0"

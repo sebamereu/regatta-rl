@@ -5,10 +5,10 @@ and RL is new to me. This file explains each concept once, properly, against
 the code in this repo that uses it. It grows one section per phase, and it is
 written for the version of me that starts the next phase.
 
-Status: **Phase 1 complete.** The MDP, observation design, reward shaping,
-generalising across boats and courses, the first curriculum rung, and how
-episodes end are written up. The *(Phase N)* rows below come with their
-phases.
+Status: **Phase 2 in progress.** Phase 1 (the MDP, observation design,
+reward shaping, generalising across boats and courses, the first curriculum
+rung, how episodes end) is written up, and so is the baseline. The
+*(Phase N)* rows below come with their phases.
 
 ## Concept map
 
@@ -21,7 +21,7 @@ phases.
 | Environment as data, not code | `configs/courses/`, `CourseConfig` in `course.py` | [below](#courses-are-data) |
 | Reward shaping, potential-based | `RegattaEnv._reward_terms`, `RaceTracker.remaining_m` | [below](#reward-shaping-and-the-exploit-i-nearly-shipped) |
 | Episode termination vs truncation | `RegattaEnv.step` in `env.py` | [below](#when-an-episode-ends-terminated-vs-truncated) |
-| Heuristic baseline (why you need one) | `agents/heuristic.py` | Phase 2 |
+| Heuristic baseline (why you need one) | `src/regatta_rl/agents/heuristic.py` | [below](#a-baseline-before-any-learning) |
 | Policy gradients, PPO | `configs/ppo.yaml`, `train.py` | Phase 2 |
 | Value-based methods, DQN | `configs/dqn.yaml` | Phase 2 |
 | Exploration vs exploitation | `ent_coef` in `configs/ppo.yaml` | Phase 2 |
@@ -334,6 +334,66 @@ state. On a *truncated* step it must be **kept**: drop it there and the agent
 learns that being mid-race at second 1500 is worthless, which teaches it
 nonsense about time. Mixing the two up is a classic, silent RL bug; a test
 in `tests/test_env.py` fails if the time limit ever reports `terminated`.
+
+## A baseline before any learning
+
+Before training anything, I wrote a sailor by hand:
+`src/regatta_rl/agents/heuristic.py`. About a hundred lines of plain
+rules: sail at the mark if the boat can point there, otherwise sail the
+best-VMG angle and tack on the layline; spinnaker up when it is faster;
+flap the sails behind the start line and go when the time needed to reach
+it is about to run out.
+
+**Why it comes first.** A rising reward curve proves that the agent is
+learning *something*. It does not prove that it sails well. "The return
+went from -40 to 1900" means nothing on its own; "it finishes 3% faster
+than a hundred lines of rules" means something. Without a baseline there is
+no way to tell a good agent from a mediocre one, or to notice that a week of
+training produced something a sailor could have written in an afternoon.
+
+**It also tests the environment.** If sensible rules cannot finish a race,
+the simulator or the course is wrong, and training would only hide it.
+Here every run finishes, on all three boats, both courses, in free mode and
+with shifts and gusts on (`tests/test_heuristic.py`).
+
+**Same inputs as the agent.** It reads only the 27 observation numbers,
+plus what any sailor knows about their own boat: the polar (that is what
+the game's best-VMG button knows too), the turn rate, the countdown length.
+A baseline that peeked at the simulator's internals would be an unfair
+benchmark, and could not be reused on the real game.
+
+**What it scores** (10 races per boat, steady wind):
+
+| Boat | Ideal race | Heuristic | Slower by |
+|---|---|---|---|
+| ILCA | 968 s | 1026 s | 6% |
+| J/70 | 732 s | 789 s | 8% |
+| Nacra 17 | 382 s | 458 s | 20% |
+
+The ideal (`ideal_race_time_s`) is the best speed toward every mark with
+no tacks and a perfect start, so nobody reaches it. The Nacra's gap is
+larger because its tacks cost the most (60% of its speed, for 6 s), and
+because the heuristic drops the gennaker after the gate rather than before.
+
+**What writing it taught me.** Every bug was a wrong assumption about the
+dynamics, and the RL agent will have to discover each one by trial and
+error:
+
+* *Stopping is not instant.* Flapping, a boat coasts about
+  `speed x inertia` metres. The Nacra coasts 36 m, so a "stop 25 m behind
+  the line" rule had it over early.
+* *A safety margin has a direction.* My first start margin made the boat
+  leave *earlier*, so it arrived 4 s before the gun.
+* *Autopilots have narrow assumptions.* Best VMG picks upwind or downwind
+  from the current angle, so right after the leeward gate it kept running
+  away from the next mark.
+* *Aiming at a mark is not rounding it.* Right next to it, the boat circled
+  forever. Keeping the mark on the beam turns it round.
+
+**Its known weaknesses are the RL agent's opportunities:** no favoured end
+of the line, no playing of wind shifts, a late spinnaker drop, tacks only
+on the layline (or at a fixed corridor). An agent that beats the baseline
+has found at least one of these.
 
 ## Reading list
 
