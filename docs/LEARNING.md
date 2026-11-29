@@ -22,6 +22,7 @@ rung, how episodes end) is written up, and so is the baseline. The
 | Reward shaping, potential-based | `RegattaEnv._reward_terms`, `RaceTracker.remaining_m` | [below](#reward-shaping-and-the-exploit-i-nearly-shipped) |
 | Episode termination vs truncation | `RegattaEnv.step` in `env.py` | [below](#when-an-episode-ends-terminated-vs-truncated) |
 | Heuristic baseline (why you need one) | `src/regatta_rl/agents/heuristic.py` | [below](#a-baseline-before-any-learning) |
+| Evaluating a policy, common random numbers | `src/regatta_rl/agents/evaluate.py` | [below](#measuring-a-sailor) |
 | Policy gradients, PPO | `configs/ppo.yaml`, `train.py` | Phase 2 |
 | Value-based methods, DQN | `configs/dqn.yaml` | Phase 2 |
 | Exploration vs exploitation | `ent_coef` in `configs/ppo.yaml` | Phase 2 |
@@ -394,6 +395,39 @@ error:
 of the line, no playing of wind shifts, a late spinnaker drop, tacks only
 on the layline (or at a fixed corridor). An agent that beats the baseline
 has found at least one of these.
+
+## Measuring a sailor
+
+A training curve is not a result. It shows the reward *while learning*,
+with the agent still exploring (taking deliberately random actions), on
+whatever races it happened to draw. To know how good a policy is, race it
+on purpose: `src/regatta_rl/agents/evaluate.py` runs it through a fixed
+set of races and reports what a sailor would ask. Did it finish? How fast,
+compared with the ideal? How many tacks? Was it over early, or lost?
+
+```text
+$ uv run python -m regatta_rl.agents.evaluate --agent heuristic --agent random
+J/70, Windward-leeward: 20 races, seeds 0-19, ideal race 732 s.
+agent         finished  mean time  vs ideal  tacks  ocs  lost            return
+-------------------------------------------------------------------------------
+heuristic        20/20      788 s     1.08x    6.2    0     0       1966 +/- 29
+random            0/20          -         -  150.3    0    15     -1177 +/- 313
+```
+
+**The same races for everyone.** Race `i` always uses seed `i`, so two
+policies meet the same start positions, wind and gusts. Their difference is
+then the policies, not the luck of the draw. This is *common random
+numbers*, and it is why 20 races are enough to compare two sailors. Kept
+apart from training (which draws random seeds), so the agent is never
+judged on races it could have memorised.
+
+**Two reference points, a floor and a bar.** Random buttons are the floor:
+any agent that has learned anything beats it at once. If it does not, the
+wiring is broken (observation, reward, action mapping), not the learning.
+The heuristic is the bar: beating it is what makes training worth it.
+
+**Read the mean time with the finish rate.** It counts finished races
+only, so a policy that finishes 1 race in 20, quickly, would look fast.
 
 ## Reading list
 
