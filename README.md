@@ -19,9 +19,99 @@ that uses it.
 
 ## Current state
 
-**Phase 1 of 6: the sailing simulator.** No agent has been trained yet.
-What exists is the world it will learn in, built from recordings of the
-game, and a way to sail that world yourself with the game's own keys.
+**Phase 2 of 6: an agent that learned to race, in the simulator.** A PPO
+policy, trained from random button presses in about 25 minutes on a laptop
+CPU, beats a hand-written sailor on two boats, by a margin shown not to be
+luck. It has not met the real game yet: that is Phases 3 to 5.
+
+<table>
+  <tr>
+    <td><img src="docs/examples/race_heuristic.png" width="360" alt="A J/70 race sailed by the hand-written sailor: wide tacks out to the laylines, 788 s"></td>
+    <td><img src="docs/examples/race_ppo.png" width="360" alt="The same race sailed by PPO: a narrower zig-zag up the middle with more tacks, 780 s"></td>
+  </tr>
+  <tr>
+    <td>The hand-written sailor: out to the laylines and back, 7 tacks and
+    gybes, 788 s.</td>
+    <td>PPO on the same race (seed 1003): a narrow corridor up the middle,
+    15 tacks and gybes, 780 s. Nobody told it what a layline is.</td>
+  </tr>
+</table>
+
+### Results
+
+Each agent sails the same 50 races it never saw in training (seeds
+1000-1049: same starts, same wind), so they are compared race by race.
+
+| J/70, windward-leeward | Finished | Mean time | vs the heuristic, race by race | Tacks | Over early |
+|---|---|---|---|---|---|
+| random buttons | 0/50 | - | - | 139 | - |
+| hand-written sailor | 50/50 | 788 s | - | 6.6 | 0 |
+| **PPO** | 50/50 | **784 s** | **4.5 s faster** (95% CI 3.3-5.8), in 40 of 50 | 14.9 | 3 |
+| DQN | 49/50 | 811 s | 22.3 s slower (18.7-25.9), in all 49 | 12.9 | 22 |
+
+| ILCA, windward-leeward | Finished | Mean time | vs the heuristic, race by race | Tacks | Over early |
+|---|---|---|---|---|---|
+| random buttons | 0/50 | - | - | 272 | - |
+| hand-written sailor | 50/50 | 1022 s | - | 6.6 | 0 |
+| **PPO** | 50/50 | **1015 s** | **6.9 s faster** (4.9-8.8), in 44 of 50 | 18.3 | 4 |
+
+The ideal race (best speed toward every mark, no tacks, perfect start) is
+732 s for the J/70 and 968 s for the ILCA, countdown included; PPO is 7%
+and 5% off it.
+
+**Where PPO wins and loses.** Downwind it is faster than the rules on both
+boats, by 3-6 s a leg. Upwind it ties them with twice the tacks. It loses
+at the start: later across the line, and occasionally over early, which
+the rules never are.
+
+**How it got there** (each step measured, details in
+[docs/LEARNING.md](docs/LEARNING.md)):
+
+- The first agent avoided the tack button and gybed for free by steering,
+  because the simulator let it. In the game, steering across the wind
+  costs the same as the button, so now it does in the simulator too.
+- Starting race training from a free-sailing agent (a curriculum) did not
+  help: races give enough signal to learn from scratch.
+- A learning rate falling to zero over training stopped late collapses;
+  that run is the one that beat the rules.
+- Start drills (episodes that end 30 s after the gun) halved the J/70's
+  early starts, but the race-time gain was indistinguishable from zero,
+  and on the ILCA there was none.
+- DQN, given the same budget, never beat the rules in a single race. PPO
+  stays the choice, for a measured reason.
+
+### Train and measure it yourself
+
+```bash
+uv sync --extra sim --extra render --extra train
+
+# the yardstick: any agents, the same seeded races
+uv run python -m regatta_rl.agents.evaluate --agent heuristic --agent random
+
+# PPO: free sailing (1M steps, ~3 min), races (6M, ~17 min), start drills
+uv run python -m regatta_rl.agents.train                       # configs/ppo.yaml
+uv run python -m regatta_rl.agents.train --config ppo_race
+uv run python -m regatta_rl.agents.train --config ppo_start \
+    --from runs/<ppo_race run>/best_model.zip
+uv run python -m regatta_rl.agents.train --config dqn          # the comparison
+uv run python -m regatta_rl.agents.train --config ppo_race \
+    --set "sim_overrides=[mode=race,boat=ilca]"                # another boat
+
+# a trained model against the rules, on races it never saw
+uv run python -m regatta_rl.agents.evaluate --agent heuristic \
+    --model runs/<run>/best_model.zip --episodes 50 --seed 1000
+
+uv run tensorboard --logdir runs                               # the curves
+```
+
+Each run's folder in `runs/` (git-ignored) holds the exact settings it was
+trained with, its best and final models, and its TensorBoard logs. The
+same seed trains the same network, bit for bit, on the CPU.
+
+### The simulator (Phase 1)
+
+The world the agent learns in, built from recordings of the game, with a
+way to sail it yourself with the game's own keys.
 
 <table>
   <tr>
@@ -63,13 +153,15 @@ What is implemented, in `src/regatta_rl/sim/`:
   that truncate rather than terminate. Passes Gymnasium's own `check_env`.
 - `render.py`: top-down pygame renderer, GIF and PNG output.
 - `play.py`: sail the simulator yourself, with the keys bound in
-  `configs/controls.yaml`, the same ones the game uses.
+  `configs/controls.yaml`, the same ones the game uses. Steering across the
+  wind by hand costs what the tack button costs, as in the game.
 - `configs/boats/`: ILCA, J/70 and Nacra 17. Each boat class is one file,
   and the observation is scaled per boat so one policy can read them all.
 
-The yardstick for Phase 2 is the time of a *perfect* race: every leg at the
-boat's best speed toward the mark, no tacks, no gybes, starting on the gun.
-No agent can reach it, but it shows how far a trained one is from perfect.
+The yardstick for the agents is the time of a *perfect* race: every leg at
+the boat's best speed toward the mark, no tacks, no gybes, starting on the
+gun. No agent can reach it, but it shows how far a trained one is from
+perfect.
 
 | Boat | Course | Legs | Wind | Ideal race, from the gun |
 |---|---|---|---|---|
@@ -97,13 +189,18 @@ not the game:
   probably the game's, sail lower in light air.
 - A boat is a point. A gate is passed through, not rounded. There are no
   opponents yet, so no right-of-way rules and no penalties.
+- The agents were trained and measured in steady wind, on the J/70 and the
+  ILCA. The Nacra 17, wind shifts, gusts and opponents are still to come.
+- Hyperparameters are textbook values, untuned on purpose: tuning against
+  a simulator that is still partly guessed would fit its errors. PPO gets
+  tuned after Phase 4's calibration.
 
-448 tests cover the simulator. The tests were themselves checked by
-breaking the code on purpose and confirming that a test failed; the bugs
-the tests missed became new tests.
+586 tests cover the simulator, the agents and the training pipeline. The
+tests were themselves checked by breaking the code on purpose and
+confirming that a test failed; the bugs the tests missed became new tests.
 
-**Not implemented yet:** the policies (Phase 2), perception, the
-sim-to-real bridge and the live agent.
+**Not implemented yet:** perception, the sim-to-real bridge and the live
+agent.
 
 ## Architecture
 
@@ -153,10 +250,14 @@ flowchart LR
       Nacra's reaching course). Gymnasium env with seven discrete actions
       matching the game. pygame renderer for GIFs, a keyboard script to
       sail it yourself, and a free-sailing training mode.
-- [ ] **Phase 2 — RL baselines.** Heuristic VMG+layline sailor to beat,
-      then PPO (main) and DQN (comparison) via stable-baselines3, with a
-      steady-wind → shifts → gusts → opponents curriculum. Results table:
-      race time, manoeuvre count, win rate vs the heuristic.
+- [x] **Phase 2 — RL baselines.** A hand-written VMG+layline sailor to
+      beat, an evaluation tool on fixed seeded races, PPO (main) and DQN
+      (comparison) via stable-baselines3, a free-sailing → racing
+      curriculum and start drills. PPO beats the hand-written sailor on
+      the J/70 and the ILCA; DQN does not.
+- [ ] **Later in training.** The Nacra 17; wind shifts, gusts and
+      scripted opponents (with the game's ~12 s penalty); a PPO
+      hyperparameter search once Phase 4 has calibrated the simulator.
 - [ ] **Phase 3 — perception.** Playwright capture at a fixed rate, frame
       recorder for manual sailing sessions, Roboflow labelling, small YOLO
       detector, ByteTrack via `supervision`, HUD reading, ONNX export and an
@@ -178,14 +279,19 @@ configs/
   courses/          one file per course: lines, marks, gates, legs
   sim.yaml          simulator: mode, wind, episode, reward
   controls.yaml     the game's keyboard shortcuts, one per action
-  ppo.yaml          PPO hyperparameters (Phase 2)
+  ppo.yaml          PPO in free mode (curriculum stage 1)
+  ppo_race.yaml     PPO in races
+  ppo_start.yaml    PPO start drills
+  dqn.yaml          DQN, the comparison
 docs/
   ETHICS.md         the rules this project operates under
   LEARNING.md       RL concepts, explained against this repo's code
   examples/         README images
 src/regatta_rl/     the package (one package, qualified imports only)
   sim/              the simulator (see "Current state")
+  agents/           the hand-written sailor, evaluation, PPO/DQN training
 tests/              pytest suite, run on every push
+runs/               training output (git-ignored)
 Dockerfile          simulator + training, CPU-only
 ```
 
@@ -336,6 +442,35 @@ section is meant to include the things that did not work.
     wind), and those became tests. Once, a deliberate bug made the test
     run hang. That exposed a real one: the play script's end-of-race screen
     ignored its step limit.
+- **Phase 2:**
+  - **Write the rules before the learner.** The hand-written sailor took
+    an afternoon, and every bug in it was a wrong idea about the dynamics:
+    a boat coasts 36 m after flapping, a "safety margin" pointed the wrong
+    way, an autopilot that only knows upwind or downwind. Its score is the
+    bar that turns "the reward went up" into "it sails better than rules".
+  - **An agent is exactly as clever as the rules it is given.** The first
+    PPO agent never pressed the tack button: it steered across the wind
+    instead, and gybed 17 times a race, because the simulator charged
+    nothing for that. One question to someone who plays the game ("does
+    steering through the wind cost speed?") fixed the simulator. The rule:
+    make the simulator match the game, never just forbid what the agent
+    found.
+  - **A curriculum is a hypothesis, not a given.** Starting races from a
+    free-sailing agent did not help; the dense progress reward already
+    made racing learnable from scratch. Running both was the only way to
+    know.
+  - **A 3-second win needs statistics.** Race times vary by tens of
+    seconds, so two means prove nothing. Both agents sailing the same
+    seeded races, compared race by race with a confidence interval, turn
+    "784 s against 788 s" into "faster in 40 of 50, by 3.3 to 5.8 s" or,
+    for the start drills, into an honest "no measurable gain".
+  - **Picking the best model is a fit too.** The "best" checkpoint, chosen
+    on 20 races, did worse on new races than the final one. Choosing on
+    more races and judging on races never used for the choice fixed it.
+  - **The textbook default won.** DQN learned to race but never beat the
+    rules; PPO did. With a fast simulator, DQN's reuse of old experience
+    buys nothing, and long decision-to-consequence chains like the start
+    are where it struggled most.
 
 ## License
 

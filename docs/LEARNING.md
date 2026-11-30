@@ -5,11 +5,10 @@ and RL is new to me. This file explains each concept once, properly, against
 the code in this repo that uses it. It grows one section per phase, and it is
 written for the version of me that starts the next phase.
 
-Status: **Phase 2 in progress.** Phase 1 (the MDP, observation design,
+Status: **Phase 2 complete.** Phase 1 (the MDP, observation design,
 reward shaping, generalising across boats and courses, the first curriculum
-rung, how episodes end) is written up, and so are the baseline, the
-evaluation tool, the PPO runs, the curriculum test, the first agent to
-beat the baseline, start drills, and DQN as a second opinion. The
+rung, how episodes end) and Phase 2 (a baseline, measuring agents, PPO,
+the curriculum test, start drills, DQN, and the ILCA) are written up. The
 *(Phase N)* rows below come with their phases.
 
 ## Concept map
@@ -706,6 +705,28 @@ caveat: each method got one run with textbook settings, and DQN is
 known to be more sensitive to its settings. A tuned DQN might close some
 of the gap; that is a question for later, not one that changes the
 choice now.
+
+## A second boat: the ILCA
+
+The same recipe on the ILCA, a slower single-handed dinghy with quicker
+handling: `ppo_race.yaml` with `boat=ilca` (6 million steps, 19 minutes),
+then start drills (3 million). On 50 new races:
+
+| Agent | Finished | Mean time | vs heuristic, race by race | Tacks | Over early |
+|---|---|---|---|---|---|
+| heuristic | 50/50 | 1022 s | - | 6.6 | 0 |
+| PPO | 50/50 | 1015 s | 6.9 s faster (4.9 to 8.8), in 44 of 50 | 18.3 | 4 |
+
+The same pattern as the J/70: level upwind (295 and 277 s against 296 and
+274 s), faster downwind (158 and 195 s against 163 and 201 s), slow off
+the start. One policy recipe, two boats with very different numbers, and
+it beat the rules on both: the per-boat scaling of the observation
+(Phase 1) doing its job.
+
+The start drills changed nothing measurable here: the "best" model of the
+drill run was the one it started from, and the final model was worse
+(4.0 s ahead of the heuristic instead of 6.9). Two boats, the same answer:
+drills, as designed, do not improve the start.
 
 ## Reading list
 
