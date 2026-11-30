@@ -14,17 +14,23 @@ import numpy as np
 import torch
 from omegaconf import OmegaConf
 from omegaconf.errors import OmegaConfBaseException
-from stable_baselines3 import PPO
+from stable_baselines3 import DQN, PPO
+from stable_baselines3.common.base_class import BaseAlgorithm
+from stable_baselines3.common.type_aliases import TrainFreq, TrainFrequencyUnit
 from stable_baselines3.common.vec_env import VecEnv
 
 from regatta_rl.agents.evaluate import evaluate
 from regatta_rl.agents.evaluate import main as evaluate_main
 from regatta_rl.agents.train import (
+    DQNConfig,
     PPOConfig,
     TrainResult,
+    build_model,
     learning_rate_schedule,
+    load_model,
     load_policy,
     load_ppo_config,
+    load_train_config,
     main,
     make_envs,
     start_from,
@@ -74,7 +80,8 @@ def test_a_misspelt_setting_is_an_error() -> None:
         ("gamma=0", "gamma must be in"),
         ("gamma=1.5", "gamma must be in"),
         ("gae_lambda=-0.1", "gae_lambda must be in"),
-        ("learning_rate=0", "learning_rate and clip_range must be > 0"),
+        ("learning_rate=0", "learning_rate must be > 0"),
+        ("clip_range=0", "clip_range must be > 0"),
         ("ent_coef=-0.01", "ent_coef must be >= 0"),
         ("lr_schedule=cosine", "lr_schedule must be one of"),
         ("drill_envs=9", "drill_envs must be between 0 and n_envs"),
@@ -260,7 +267,7 @@ def _envs(run: TrainResult) -> VecEnv:
     return envs
 
 
-def _weights(model: PPO) -> torch.Tensor:
+def _weights(model: BaseAlgorithm) -> torch.Tensor:
     return torch.cat([p.detach().flatten() for p in model.policy.parameters()])
 
 
@@ -319,6 +326,127 @@ def test_a_network_of_another_shape_is_refused(run: TrainResult) -> None:
 def test_a_missing_model_is_refused(run: TrainResult, tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="no model at"):
         start_from(run.model, tmp_path / "nothing.zip")
+
+
+# --- DQN, the comparison ------------------------------------------------------------
+
+#: A DQN run of 256 steps: learning starts after 64, two learning phases.
+TINY_DQN = (
+    "total_timesteps=256",
+    "n_envs=2",
+    "buffer_size=1000",
+    "learning_starts=64",
+    "batch_size=32",
+    "target_update_interval=64",
+    "eval.every_steps=128",
+    "eval.episodes=2",
+    "sim_overrides=[mode=free,max_episode_steps=40]",
+)
+
+
+def test_the_dqn_config_is_dqn_with_the_ppo_race_budget() -> None:
+    cfg = load_train_config("dqn")
+    assert isinstance(cfg, DQNConfig)
+    race = load_ppo_config("ppo_race")
+    assert cfg.total_timesteps == race.total_timesteps
+    assert cfg.sim_overrides == race.sim_overrides
+    assert cfg.eval == race.eval  # judged on the same races
+    assert cfg.net_arch == race.net_arch
+
+
+def test_a_config_without_algo_is_ppo() -> None:
+    assert isinstance(load_train_config("ppo"), PPOConfig)
+
+
+def test_the_algorithm_must_be_known() -> None:
+    with pytest.raises(ValueError, match="algo must be one of"):
+        load_train_config("ppo", ("algo=A2C",))
+
+
+def test_a_ppo_setting_in_a_dqn_config_is_an_error() -> None:
+    with pytest.raises(OmegaConfBaseException):
+        load_train_config("dqn", ("n_epochs=10",))
+
+
+def test_a_dqn_config_is_not_a_ppo_config() -> None:
+    with pytest.raises(ValueError, match="is a DQN config, not PPO"):
+        load_ppo_config("dqn")
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ("buffer_size=0", "buffer_size must be >= 1"),
+        ("train_freq=0", "train_freq must be >= 1"),
+        ("gradient_steps=0", "gradient_steps must be >= 1"),
+        ("learning_starts=-1", "learning_starts must be >= 0"),
+        ("batch_size=300000", "batch_size .* must be <= buffer_size"),
+        ("exploration_fraction=0", "exploration_fraction must be in"),
+        ("exploration_final_eps=-0.1", "exploration_final_eps <= exploration_init"),
+        ("exploration_initial_eps=1.5", "exploration_final_eps <= exploration_init"),
+        ("target_update_interval=4", "target_update_interval .* must be >= n_envs"),
+    ],
+)
+def test_dqn_settings_out_of_range_are_rejected(override: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        load_train_config("dqn", (override,))
+
+
+@pytest.fixture(scope="module")
+def dqn_run(tmp_path_factory: pytest.TempPathFactory) -> TrainResult:
+    return train(load_train_config("dqn", TINY_DQN), tmp_path_factory.mktemp("dqn"))
+
+
+def test_dqn_trains_measures_and_saves(dqn_run: TrainResult) -> None:
+    assert isinstance(dqn_run.model, DQN)
+    assert [steps for steps, _ in dqn_run.history] == [0, 128, 256]
+    assert dqn_run.history[0][1].name == "dqn"
+    assert (dqn_run.run_dir / "final_model.zip").is_file()
+    model = dqn_run.model
+    assert isinstance(model, DQN)
+    assert (model.buffer_size, model.learning_starts, model.batch_size) == (
+        1000,
+        64,
+        32,
+    )
+    # stable-baselines3 turns train_freq=4 into "every 4 steps".
+    assert str(model.train_freq) == str(TrainFreq(4, TrainFrequencyUnit.STEP))
+    assert model.gradient_steps == 4
+    assert model.target_update_interval == 64
+    saved = OmegaConf.load(dqn_run.run_dir / "dqn.yaml")
+    assert saved.algo == "DQN"
+    assert saved.buffer_size == 1000
+
+
+def test_a_saved_model_is_loaded_as_the_algorithm_it_is(
+    run: TrainResult, dqn_run: TrainResult
+) -> None:
+    assert isinstance(load_model(run.run_dir / "final_model.zip"), PPO)
+    assert isinstance(load_model(dqn_run.run_dir / "final_model.zip"), DQN)
+    policy = load_policy(dqn_run.run_dir / "final_model.zip")
+    obs = np.zeros(len(OBS_NAMES), dtype=np.float32)
+    assert policy(obs) == policy(obs)  # no exploration when judged
+
+
+def test_dqn_can_start_from_a_saved_dqn(dqn_run: TrainResult) -> None:
+    saved = dqn_run.run_dir / "final_model.zip"
+    fresh = build_model(load_train_config("dqn", TINY_DQN), _envs(dqn_run))
+    start_from(fresh, saved)
+    assert torch.equal(_weights(fresh), _weights(load_model(saved)))
+
+
+def test_a_model_of_the_other_algorithm_is_refused(
+    run: TrainResult, dqn_run: TrainResult
+) -> None:
+    with pytest.raises(ValueError, match="is a DQN model, not PPO"):
+        start_from(run.model, dqn_run.run_dir / "final_model.zip")
+
+
+def test_dqn_explores_less_and_less(dqn_run: TrainResult) -> None:
+    # Epsilon falls from 1.0 to 0.02 over the first 10% of training, then
+    # stays: at the end of the run it is the final value.
+    assert isinstance(dqn_run.model, DQN)
+    assert dqn_run.model.exploration_rate == pytest.approx(0.02)
 
 
 def test_the_command_line_trains(tmp_path: Path, run: TrainResult) -> None:

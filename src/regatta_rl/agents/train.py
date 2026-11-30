@@ -39,19 +39,23 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import gymnasium as gym
 import numpy as np
 from numpy.typing import NDArray
 from omegaconf import OmegaConf
-from stable_baselines3 import PPO
+from stable_baselines3 import DQN, PPO
+from stable_baselines3.common.base_class import BaseAlgorithm
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.logger import configure as configure_logger
 from stable_baselines3.common.monitor import Monitor
+from stable_baselines3.common.save_util import load_from_zip_file
 from stable_baselines3.common.vec_env import DummyVecEnv, VecEnv
+from stable_baselines3.dqn.policies import DQNPolicy
 
 from regatta_rl.agents.evaluate import Evaluation, Policy, evaluate
-from regatta_rl.config import PROJECT_ROOT, load_structured
+from regatta_rl.config import PROJECT_ROOT, load_dict, load_structured
 from regatta_rl.sim.env import RegattaEnv, SimConfig, load_sim_config
 
 
@@ -72,10 +76,11 @@ class EvalConfig:
 
 
 @dataclass
-class PPOConfig:
-    """``configs/ppo.yaml``, validated. Each setting is explained there.
+class TrainConfig:
+    """What every training run has, whichever the algorithm.
 
     Attributes:
+        algo: ``"PPO"`` or ``"DQN"``: which settings class the file is.
         name: Prefix of the run's folder.
         seed: Seeds the network and the training races.
         device: ``"cpu"``, ``"mps"`` or ``"auto"``.
@@ -85,27 +90,23 @@ class PPOConfig:
         drill_envs: How many of them sail start drills instead of whole
             races (race mode only): see :func:`make_envs`.
         drill_seconds: How long after the gun a start drill ends.
-        net_arch: Hidden layer sizes of the actor and of the critic.
-        n_steps: Steps collected per simulator before each update.
-        batch_size: Minibatch size.
-        n_epochs: Passes over each batch of experience.
+        net_arch: Hidden layer sizes of the network(s).
         learning_rate: Optimiser step size (at the start, for ``linear``).
         lr_schedule: ``"constant"``, or ``"linear"``: the step size falls in
             a straight line to zero at the end of training.
         gamma: Discount factor.
-        gae_lambda: Generalised advantage estimation parameter.
-        clip_range: PPO's clipping parameter.
-        ent_coef: Weight of the entropy bonus.
-        vf_coef: Weight of the critic's loss.
-        max_grad_norm: Gradient clipping threshold.
+        batch_size: Experience per gradient step (PPO: minibatch; DQN:
+            transitions sampled from memory).
         eval: Evaluation settings.
         output_dir: Where run folders are created (relative to the repo).
-        init_from: A saved model (``.zip``) whose network weights the
-            training starts from, instead of a random network: the next
-            stage of a curriculum. ``None`` starts from scratch.
+        init_from: A saved model (``.zip``) of the same algorithm whose
+            network weights the training starts from, instead of a random
+            network: the next stage of a curriculum. ``None`` starts from
+            scratch.
     """
 
-    name: str = "ppo"
+    algo: str = "PPO"
+    name: str = "run"
     seed: int = 42
     device: str = "cpu"
     total_timesteps: int = 1_000_000
@@ -114,27 +115,83 @@ class PPOConfig:
     drill_envs: int = 0
     drill_seconds: float = 30.0
     net_arch: list[int] = field(default_factory=lambda: [64, 64])
-    n_steps: int = 256
-    batch_size: int = 256
-    n_epochs: int = 10
     learning_rate: float = 3.0e-4
     lr_schedule: str = "constant"
     gamma: float = 0.99
+    batch_size: int = 256
+    eval: EvalConfig = field(default_factory=EvalConfig)
+    output_dir: str = "runs"
+    init_from: str | None = None
+
+
+@dataclass
+class PPOConfig(TrainConfig):
+    """``configs/ppo*.yaml``, validated. Each setting is explained there.
+
+    Attributes:
+        n_steps: Steps collected per simulator before each update.
+        n_epochs: Passes over each batch of experience.
+        gae_lambda: Generalised advantage estimation parameter.
+        clip_range: PPO's clipping parameter.
+        ent_coef: Weight of the entropy bonus.
+        vf_coef: Weight of the critic's loss.
+        max_grad_norm: Gradient clipping threshold.
+    """
+
+    algo: str = "PPO"
+    n_steps: int = 256
+    n_epochs: int = 10
     gae_lambda: float = 0.95
     clip_range: float = 0.2
     ent_coef: float = 0.01
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
-    eval: EvalConfig = field(default_factory=EvalConfig)
-    output_dir: str = "runs"
-    init_from: str | None = None
+
+
+@dataclass
+class DQNConfig(TrainConfig):
+    """``configs/dqn.yaml``, validated. Each setting is explained there.
+
+    Attributes:
+        buffer_size: Transitions kept in the replay memory.
+        learning_starts: Transitions collected before learning begins.
+        train_freq: Steps per simulator between learning phases.
+        gradient_steps: Gradient steps per learning phase.
+        target_update_interval: Transitions between copies of the network
+            into the target network.
+        exploration_fraction: Fraction of training over which the chance of
+            a random action falls from its initial to its final value.
+        exploration_initial_eps: Chance of a random action at the start.
+        exploration_final_eps: Chance of a random action from then on.
+        max_grad_norm: Gradient clipping threshold.
+    """
+
+    algo: str = "DQN"
+    learning_rate: float = 1.0e-4
+    buffer_size: int = 200_000
+    learning_starts: int = 20_000
+    batch_size: int = 128
+    train_freq: int = 4
+    gradient_steps: int = 4
+    target_update_interval: int = 10_000
+    exploration_fraction: float = 0.1
+    exploration_initial_eps: float = 1.0
+    exploration_final_eps: float = 0.02
+    max_grad_norm: float = 10.0
+
+
+#: Settings class for each algorithm, by the name in a config's ``algo:``.
+CONFIGS: dict[str, type[TrainConfig]] = {"PPO": PPOConfig, "DQN": DQNConfig}
+
+#: The algorithm classes, by the same name.
+ALGORITHMS: dict[str, type[BaseAlgorithm]] = {"PPO": PPO, "DQN": DQN}
 
 
 #: The learning-rate schedules :func:`learning_rate_schedule` knows.
 LR_SCHEDULES = ("constant", "linear")
 
 
-def learning_rate_schedule(cfg: PPOConfig) -> float | Callable[[float], float]:
+def learning_rate_schedule(cfg: TrainConfig) -> float | Callable[[float], float]:
     """The learning rate PPO is given: a number, or a schedule.
 
     stable-baselines3 calls a schedule with the fraction of training still
@@ -145,7 +202,7 @@ def learning_rate_schedule(cfg: PPOConfig) -> float | Callable[[float], float]:
     late-training wobbles of the first race runs (``docs/LEARNING.md``).
 
     Args:
-        cfg: The PPO settings.
+        cfg: The training settings.
 
     Returns:
         ``cfg.learning_rate`` for ``"constant"``; for ``"linear"``, a
@@ -161,6 +218,30 @@ def learning_rate_schedule(cfg: PPOConfig) -> float | Callable[[float], float]:
     return linear
 
 
+def load_train_config(name: str = "ppo", overrides: Sequence[str] = ()) -> TrainConfig:
+    """Load and validate a training config, of whichever algorithm it names.
+
+    The file's ``algo:`` line (PPO if absent) picks the settings class, so
+    a misspelt or foreign key (a PPO setting in a DQN file) is an error.
+
+    Args:
+        name: Config name or path (see :func:`regatta_rl.config.resolve_config_path`).
+        overrides: Dotted-path assignments, e.g. ``["total_timesteps=1000"]``.
+
+    Returns:
+        The validated settings: a :class:`PPOConfig` or :class:`DQNConfig`.
+
+    Raises:
+        ValueError: If the algorithm is unknown or a setting is out of range.
+    """
+    algo = str(load_dict(name, overrides).get("algo", "PPO"))
+    if algo not in CONFIGS:
+        raise ValueError(f"algo must be one of {sorted(CONFIGS)}, got {algo!r}")
+    cfg = load_structured(name, CONFIGS[algo], overrides)
+    _validate(cfg)
+    return cfg
+
+
 def load_ppo_config(name: str = "ppo", overrides: Sequence[str] = ()) -> PPOConfig:
     """Load and validate a PPO config.
 
@@ -172,21 +253,22 @@ def load_ppo_config(name: str = "ppo", overrides: Sequence[str] = ()) -> PPOConf
         The validated settings.
 
     Raises:
-        ValueError: If a setting is out of range.
+        ValueError: If a setting is out of range, or the file is not PPO.
     """
-    cfg = load_structured(name, PPOConfig, overrides)
-    _validate(cfg)
+    cfg = load_train_config(name, overrides)
+    if not isinstance(cfg, PPOConfig):
+        raise ValueError(f"{name} is a {cfg.algo} config, not PPO")
     return cfg
 
 
-def model_policy(model: PPO) -> Policy:
+def model_policy(model: BaseAlgorithm) -> Policy:
     """A trained model as a :data:`~regatta_rl.agents.evaluate.Policy`.
 
     Exploration off: the policy always takes its most likely action
     (``deterministic=True``). That is how it is judged and how it will sail.
 
     Args:
-        model: A trained (or training) PPO model.
+        model: A trained (or training) model, PPO or DQN.
 
     Returns:
         A function from one observation to one action.
@@ -199,8 +281,24 @@ def model_policy(model: PPO) -> Policy:
     return act
 
 
+def load_model(path: str | Path, device: str = "cpu") -> BaseAlgorithm:
+    """Load a saved model, PPO or DQN: the file records which.
+
+    Args:
+        path: A ``.zip`` written by :func:`train`.
+        device: Where to put the network.
+
+    Returns:
+        The model.
+    """
+    data, _, _ = load_from_zip_file(path, device=device)
+    assert data is not None
+    is_dqn = issubclass(data["policy_class"], DQNPolicy)
+    return ALGORITHMS["DQN" if is_dqn else "PPO"].load(path, device=device)
+
+
 def load_policy(path: str | Path) -> Policy:
-    """Load a saved PPO model as a policy (CPU, exploration off).
+    """Load a saved model (PPO or DQN) as a policy (CPU, exploration off).
 
     Args:
         path: A ``.zip`` written by :func:`train`.
@@ -208,10 +306,10 @@ def load_policy(path: str | Path) -> Policy:
     Returns:
         A function from one observation to one action.
     """
-    return model_policy(PPO.load(path, device="cpu"))
+    return model_policy(load_model(path))
 
 
-def make_envs(cfg: PPOConfig, sim: SimConfig) -> VecEnv:
+def make_envs(cfg: TrainConfig, sim: SimConfig) -> VecEnv:
     """The ``n_envs`` simulators that experience is collected from.
 
     The last ``drill_envs`` of them sail *start drills*: the countdown, the
@@ -226,7 +324,7 @@ def make_envs(cfg: PPOConfig, sim: SimConfig) -> VecEnv:
     stable-baselines3's ``make_vec_env`` does.
 
     Args:
-        cfg: The PPO settings.
+        cfg: The training settings.
         sim: The simulator settings for whole races.
 
     Returns:
@@ -250,7 +348,7 @@ def make_envs(cfg: PPOConfig, sim: SimConfig) -> VecEnv:
     return envs
 
 
-def start_from(model: PPO, path: Path) -> None:
+def start_from(model: BaseAlgorithm, path: Path) -> None:
     """Copy a saved model's network weights into ``model``: a curriculum step.
 
     Only the network (actor and critic) is copied. The settings (learning
@@ -272,7 +370,12 @@ def start_from(model: PPO, path: Path) -> None:
     """
     if not path.is_file():
         raise FileNotFoundError(f"init_from: no model at {path}")
-    saved = PPO.load(path, device=model.device)
+    saved = load_model(path, device=str(model.device))
+    if type(saved) is not type(model):
+        raise ValueError(
+            f"init_from: {path} is a {type(saved).__name__} model, "
+            f"not {type(model).__name__}"
+        )
     try:
         model.policy.load_state_dict(saved.policy.state_dict())
     except RuntimeError as error:
@@ -286,12 +389,12 @@ class EvalCallback(BaseCallback):
     """Every ``every_steps``: race the policy, log the results, keep the best.
 
     Args:
-        cfg: The PPO settings (for the evaluation settings).
+        cfg: The training settings (for the evaluation settings).
         sim: The simulator settings to evaluate in.
         run_dir: Where ``best_model.zip`` goes.
     """
 
-    def __init__(self, cfg: PPOConfig, sim: SimConfig, run_dir: Path) -> None:
+    def __init__(self, cfg: TrainConfig, sim: SimConfig, run_dir: Path) -> None:
         super().__init__()
         self.cfg, self.sim, self.run_dir = cfg, sim, run_dir
         self.best_return = -np.inf
@@ -312,11 +415,11 @@ class EvalCallback(BaseCallback):
             The evaluation.
         """
         ev = evaluate(
-            model_policy(self.model),  # type: ignore[arg-type]
+            model_policy(self.model),
             self.sim,
             episodes=self.cfg.eval.episodes,
             first_seed=self.cfg.eval.first_seed,
-            name="ppo",
+            name=self.cfg.algo.lower(),
         )
         self.history.append((self.num_timesteps, ev))
         self.logger.record("eval/finish_rate", ev.finish_rate)
@@ -356,15 +459,66 @@ class TrainResult:
     """
 
     run_dir: Path
-    model: PPO
+    model: BaseAlgorithm
     history: tuple[tuple[int, Evaluation], ...]
 
 
-def train(cfg: PPOConfig, run_dir: Path | None = None) -> TrainResult:
-    """Train a PPO policy in the simulator.
+def build_model(cfg: TrainConfig, envs: VecEnv) -> BaseAlgorithm:
+    """A fresh PPO or DQN model on ``envs``, from the settings.
 
     Args:
-        cfg: The PPO settings.
+        cfg: The training settings; their class says which algorithm.
+        envs: The simulators to learn from.
+
+    Returns:
+        The untrained model.
+    """
+    common: dict[str, Any] = {
+        "learning_rate": learning_rate_schedule(cfg),
+        "gamma": cfg.gamma,
+        "policy_kwargs": {"net_arch": list(cfg.net_arch)},
+        "seed": cfg.seed,
+        "device": cfg.device,
+        "verbose": 0,
+    }
+    if isinstance(cfg, PPOConfig):
+        return PPO(
+            "MlpPolicy",
+            envs,
+            n_steps=cfg.n_steps,
+            batch_size=cfg.batch_size,
+            n_epochs=cfg.n_epochs,
+            gae_lambda=cfg.gae_lambda,
+            clip_range=cfg.clip_range,
+            ent_coef=cfg.ent_coef,
+            vf_coef=cfg.vf_coef,
+            max_grad_norm=cfg.max_grad_norm,
+            **common,
+        )
+    if isinstance(cfg, DQNConfig):
+        return DQN(
+            "MlpPolicy",
+            envs,
+            buffer_size=cfg.buffer_size,
+            learning_starts=cfg.learning_starts,
+            batch_size=cfg.batch_size,
+            train_freq=cfg.train_freq,
+            gradient_steps=cfg.gradient_steps,
+            target_update_interval=cfg.target_update_interval,
+            exploration_fraction=cfg.exploration_fraction,
+            exploration_initial_eps=cfg.exploration_initial_eps,
+            exploration_final_eps=cfg.exploration_final_eps,
+            max_grad_norm=cfg.max_grad_norm,
+            **common,
+        )
+    raise TypeError(f"no algorithm for {type(cfg).__name__}")
+
+
+def train(cfg: TrainConfig, run_dir: Path | None = None) -> TrainResult:
+    """Train a policy (PPO or DQN, as ``cfg`` says) in the simulator.
+
+    Args:
+        cfg: The training settings.
         run_dir: Where to write the run; a new dated folder under
             ``cfg.output_dir`` if omitted.
 
@@ -376,33 +530,16 @@ def train(cfg: PPOConfig, run_dir: Path | None = None) -> TrainResult:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         run_dir = PROJECT_ROOT / cfg.output_dir / f"{cfg.name}-{stamp}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    OmegaConf.save(OmegaConf.structured(cfg), run_dir / "ppo.yaml")
+    OmegaConf.save(OmegaConf.structured(cfg), run_dir / f"{cfg.algo.lower()}.yaml")
 
     envs = make_envs(cfg, sim)
-    model = PPO(
-        "MlpPolicy",
-        envs,
-        n_steps=cfg.n_steps,
-        batch_size=cfg.batch_size,
-        n_epochs=cfg.n_epochs,
-        learning_rate=learning_rate_schedule(cfg),
-        gamma=cfg.gamma,
-        gae_lambda=cfg.gae_lambda,
-        clip_range=cfg.clip_range,
-        ent_coef=cfg.ent_coef,
-        vf_coef=cfg.vf_coef,
-        max_grad_norm=cfg.max_grad_norm,
-        policy_kwargs={"net_arch": list(cfg.net_arch)},
-        seed=cfg.seed,
-        device=cfg.device,
-        verbose=0,
-    )
+    model = build_model(cfg, envs)
     # Our own logger, made now rather than when learning starts, so that the
     # untrained policy's evaluation (step 0) is logged too.
     model.set_logger(configure_logger(str(run_dir / "tb"), ["tensorboard"]))
     callback = EvalCallback(cfg, sim, run_dir)
     print(
-        f"Training PPO on {sim.boat.name}, {sim.mode} mode, "
+        f"Training {cfg.algo} on {sim.boat.name}, {sim.mode} mode, "
         f"{cfg.total_timesteps:,} steps -> {run_dir}",
         flush=True,
     )
@@ -425,7 +562,9 @@ def main(argv: Sequence[str] | None = None) -> TrainResult:
     Returns:
         What the run produced.
     """
-    parser = argparse.ArgumentParser(description="Train a PPO sailor in the simulator.")
+    parser = argparse.ArgumentParser(
+        description="Train a PPO or DQN sailor in the simulator."
+    )
     parser.add_argument("--config", default="ppo", help="config name or path")
     parser.add_argument(
         "--from",
@@ -440,28 +579,39 @@ def main(argv: Sequence[str] | None = None) -> TrainResult:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="override a ppo.yaml setting, e.g. --set total_timesteps=200_000",
+        help="override a setting of the config, e.g. --set total_timesteps=200_000",
     )
     args = parser.parse_args(argv)
     overrides = list(args.overrides)
     if args.init_from is not None:
         overrides.append(f"init_from={args.init_from}")
-    result = train(load_ppo_config(args.config, tuple(overrides)))
+    result = train(load_train_config(args.config, tuple(overrides)))
     print(f"Done. Best and final models in {result.run_dir}")
     return result
 
 
-def _validate(cfg: PPOConfig) -> None:
+def _validate(cfg: TrainConfig) -> None:
     """Reject settings that are out of range or do not fit together."""
+    if type(cfg) is not CONFIGS.get(cfg.algo):
+        raise ValueError(
+            f"algo is {cfg.algo!r} but the settings are {type(cfg).__name__}"
+        )
     positive = {
         "total_timesteps": cfg.total_timesteps,
         "n_envs": cfg.n_envs,
-        "n_steps": cfg.n_steps,
         "batch_size": cfg.batch_size,
-        "n_epochs": cfg.n_epochs,
         "eval.every_steps": cfg.eval.every_steps,
         "eval.episodes": cfg.eval.episodes,
     }
+    if isinstance(cfg, PPOConfig):
+        positive |= {"n_steps": cfg.n_steps, "n_epochs": cfg.n_epochs}
+    if isinstance(cfg, DQNConfig):
+        positive |= {
+            "buffer_size": cfg.buffer_size,
+            "train_freq": cfg.train_freq,
+            "gradient_steps": cfg.gradient_steps,
+            "target_update_interval": cfg.target_update_interval,
+        }
     for key, value in positive.items():
         if value < 1:
             raise ValueError(f"{key} must be >= 1, got {value}")
@@ -472,25 +622,59 @@ def _validate(cfg: PPOConfig) -> None:
         )
     if cfg.drill_seconds <= 0.0:
         raise ValueError(f"drill_seconds must be > 0, got {cfg.drill_seconds}")
+    if not 0.0 < cfg.gamma <= 1.0:
+        raise ValueError(f"gamma must be in (0, 1], got {cfg.gamma}")
+    if cfg.learning_rate <= 0.0:
+        raise ValueError(f"learning_rate must be > 0, got {cfg.learning_rate}")
+    if cfg.lr_schedule not in LR_SCHEDULES:
+        raise ValueError(
+            f"lr_schedule must be one of {LR_SCHEDULES}, got {cfg.lr_schedule!r}"
+        )
+    if not cfg.net_arch or min(cfg.net_arch) < 1:
+        raise ValueError(f"net_arch must be non-empty positive sizes: {cfg.net_arch}")
+    if isinstance(cfg, PPOConfig):
+        _validate_ppo(cfg)
+    if isinstance(cfg, DQNConfig):
+        _validate_dqn(cfg)
+
+
+def _validate_ppo(cfg: PPOConfig) -> None:
     if cfg.batch_size > cfg.n_steps * cfg.n_envs:
         raise ValueError(
             f"batch_size ({cfg.batch_size}) must be <= n_steps * n_envs "
             f"({cfg.n_steps * cfg.n_envs}), the experience collected per update"
         )
-    if not 0.0 < cfg.gamma <= 1.0:
-        raise ValueError(f"gamma must be in (0, 1], got {cfg.gamma}")
     if not 0.0 <= cfg.gae_lambda <= 1.0:
         raise ValueError(f"gae_lambda must be in [0, 1], got {cfg.gae_lambda}")
-    if cfg.learning_rate <= 0.0 or cfg.clip_range <= 0.0:
-        raise ValueError("learning_rate and clip_range must be > 0")
-    if cfg.lr_schedule not in LR_SCHEDULES:
-        raise ValueError(
-            f"lr_schedule must be one of {LR_SCHEDULES}, got {cfg.lr_schedule!r}"
-        )
+    if cfg.clip_range <= 0.0:
+        raise ValueError(f"clip_range must be > 0, got {cfg.clip_range}")
     if cfg.ent_coef < 0.0:
         raise ValueError(f"ent_coef must be >= 0, got {cfg.ent_coef}")
-    if not cfg.net_arch or min(cfg.net_arch) < 1:
-        raise ValueError(f"net_arch must be non-empty positive sizes: {cfg.net_arch}")
+
+
+def _validate_dqn(cfg: DQNConfig) -> None:
+    if cfg.learning_starts < 0:
+        raise ValueError(f"learning_starts must be >= 0, got {cfg.learning_starts}")
+    if cfg.batch_size > cfg.buffer_size:
+        raise ValueError(
+            f"batch_size ({cfg.batch_size}) must be <= buffer_size ({cfg.buffer_size})"
+        )
+    if not 0.0 < cfg.exploration_fraction <= 1.0:
+        raise ValueError(
+            f"exploration_fraction must be in (0, 1], got {cfg.exploration_fraction}"
+        )
+    initial, final = cfg.exploration_initial_eps, cfg.exploration_final_eps
+    if not 0.0 <= final <= initial <= 1.0:
+        raise ValueError(
+            "need 0 <= exploration_final_eps <= exploration_initial_eps <= 1, "
+            f"got {final} and {initial}"
+        )
+    if cfg.target_update_interval < cfg.n_envs:
+        raise ValueError(
+            f"target_update_interval ({cfg.target_update_interval}) must be >= "
+            f"n_envs ({cfg.n_envs}): one step of all simulators is n_envs "
+            "transitions"
+        )
 
 
 if __name__ == "__main__":
