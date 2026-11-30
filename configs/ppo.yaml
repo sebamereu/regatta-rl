@@ -37,6 +37,7 @@ n_steps: 256
 batch_size: 256
 n_epochs: 10
 learning_rate: 3.0e-4
+lr_schedule: constant       # or linear: falls to zero by the end
 # Discount: a reward t steps away counts gamma^t. 0.99 looks ~100 steps
 # (50 s) ahead, enough to see that a tack costs now and pays later.
 gamma: 0.99

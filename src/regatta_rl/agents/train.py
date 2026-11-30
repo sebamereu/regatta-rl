@@ -35,7 +35,7 @@ Run it::
 
 import argparse
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -84,7 +84,9 @@ class PPOConfig:
         n_steps: Steps collected per simulator before each update.
         batch_size: Minibatch size.
         n_epochs: Passes over each batch of experience.
-        learning_rate: Optimiser step size.
+        learning_rate: Optimiser step size (at the start, for ``linear``).
+        lr_schedule: ``"constant"``, or ``"linear"``: the step size falls in
+            a straight line to zero at the end of training.
         gamma: Discount factor.
         gae_lambda: Generalised advantage estimation parameter.
         clip_range: PPO's clipping parameter.
@@ -109,6 +111,7 @@ class PPOConfig:
     batch_size: int = 256
     n_epochs: int = 10
     learning_rate: float = 3.0e-4
+    lr_schedule: str = "constant"
     gamma: float = 0.99
     gae_lambda: float = 0.95
     clip_range: float = 0.2
@@ -118,6 +121,37 @@ class PPOConfig:
     eval: EvalConfig = field(default_factory=EvalConfig)
     output_dir: str = "runs"
     init_from: str | None = None
+
+
+#: The learning-rate schedules :func:`learning_rate_schedule` knows.
+LR_SCHEDULES = ("constant", "linear")
+
+
+def learning_rate_schedule(cfg: PPOConfig) -> float | Callable[[float], float]:
+    """The learning rate PPO is given: a number, or a schedule.
+
+    stable-baselines3 calls a schedule with the fraction of training still
+    to go, ``1.0`` at the start and ``0.0`` at the end. A linear schedule
+    makes big updates early, while the policy is bad and there is much to
+    learn, and ever smaller ones later, so that late updates refine what has
+    been learned instead of knocking it over. That was the cure for the
+    late-training wobbles of the first race runs (``docs/LEARNING.md``).
+
+    Args:
+        cfg: The PPO settings.
+
+    Returns:
+        ``cfg.learning_rate`` for ``"constant"``; for ``"linear"``, a
+        function of the remaining fraction.
+    """
+    if cfg.lr_schedule == "constant":
+        return cfg.learning_rate
+    start = cfg.learning_rate
+
+    def linear(remaining: float) -> float:
+        return start * remaining
+
+    return linear
 
 
 def load_ppo_config(name: str = "ppo", overrides: Sequence[str] = ()) -> PPOConfig:
@@ -305,7 +339,7 @@ def train(cfg: PPOConfig, run_dir: Path | None = None) -> TrainResult:
         n_steps=cfg.n_steps,
         batch_size=cfg.batch_size,
         n_epochs=cfg.n_epochs,
-        learning_rate=cfg.learning_rate,
+        learning_rate=learning_rate_schedule(cfg),
         gamma=cfg.gamma,
         gae_lambda=cfg.gae_lambda,
         clip_range=cfg.clip_range,
@@ -396,6 +430,10 @@ def _validate(cfg: PPOConfig) -> None:
         raise ValueError(f"gae_lambda must be in [0, 1], got {cfg.gae_lambda}")
     if cfg.learning_rate <= 0.0 or cfg.clip_range <= 0.0:
         raise ValueError("learning_rate and clip_range must be > 0")
+    if cfg.lr_schedule not in LR_SCHEDULES:
+        raise ValueError(
+            f"lr_schedule must be one of {LR_SCHEDULES}, got {cfg.lr_schedule!r}"
+        )
     if cfg.ent_coef < 0.0:
         raise ValueError(f"ent_coef must be >= 0, got {cfg.ent_coef}")
     if not cfg.net_arch or min(cfg.net_arch) < 1:

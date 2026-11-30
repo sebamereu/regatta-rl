@@ -25,6 +25,7 @@ from regatta_rl.agents.evaluate import main as evaluate_main
 from regatta_rl.agents.train import (
     PPOConfig,
     TrainResult,
+    learning_rate_schedule,
     load_policy,
     load_ppo_config,
     main,
@@ -77,12 +78,45 @@ def test_a_misspelt_setting_is_an_error() -> None:
         ("gae_lambda=-0.1", "gae_lambda must be in"),
         ("learning_rate=0", "learning_rate and clip_range must be > 0"),
         ("ent_coef=-0.01", "ent_coef must be >= 0"),
+        ("lr_schedule=cosine", "lr_schedule must be one of"),
         ("net_arch=[]", "net_arch must be"),
     ],
 )
 def test_settings_out_of_range_are_rejected(override: str, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         load_ppo_config(overrides=(override,))
+
+
+@pytest.mark.parametrize(
+    ("remaining", "expected"), [(1.0, 3.0e-4), (0.5, 1.5e-4), (0.0, 0.0)]
+)
+def test_a_linear_learning_rate_falls_to_zero(
+    remaining: float, expected: float
+) -> None:
+    schedule = learning_rate_schedule(
+        load_ppo_config(overrides=("lr_schedule=linear",))
+    )
+    assert callable(schedule)
+    assert schedule(remaining) == pytest.approx(expected)
+
+
+def test_a_constant_learning_rate_is_a_number() -> None:
+    cfg = load_ppo_config(overrides=("lr_schedule=constant", "learning_rate=1e-3"))
+    assert learning_rate_schedule(cfg) == 1e-3
+
+
+@pytest.mark.parametrize(
+    ("schedule", "last_rate"), [("linear", 0.0), ("constant", 3e-4)]
+)
+def test_ppo_is_given_the_schedule(
+    tmp_path: Path, schedule: str, last_rate: float
+) -> None:
+    # stable-baselines3 sets the optimiser's rate from the schedule before
+    # each update, using the fraction left once the batch is collected: the
+    # last update of a run happens with nothing left.
+    cfg = _tiny(f"lr_schedule={schedule}", "eval.every_steps=1000")
+    model = train(cfg, tmp_path).model
+    assert model.policy.optimizer.param_groups[0]["lr"] == pytest.approx(last_rate)
 
 
 # --- a training run -------------------------------------------------------------------
@@ -200,6 +234,7 @@ def test_the_race_config_is_the_free_config_but_racing() -> None:
     assert race.sim_overrides == ["mode=race"]
     assert race.init_from is None
     # Same learning settings: scratch and curriculum differ only in the start.
+    assert race.lr_schedule == "linear"  # the one deliberate difference
     for key in (
         "net_arch",
         "n_steps",
