@@ -8,7 +8,8 @@ written for the version of me that starts the next phase.
 Status: **Phase 2 in progress.** Phase 1 (the MDP, observation design,
 reward shaping, generalising across boats and courses, the first curriculum
 rung, how episodes end) is written up, and so are the baseline, the
-evaluation tool, the first PPO runs and the curriculum test. The
+evaluation tool, the PPO runs, the curriculum test, and the first agent
+to beat the baseline. The
 *(Phase N)* rows below come with their phases.
 
 ## Concept map
@@ -579,6 +580,34 @@ agent (`--from`), the curriculum. Judged on 50 new races (seeds 1000-1049):
 * **"Best" again chosen on seeds 0-19:** the scratch run's "best" was
   slower on new races than its final model. Small evaluation sets reward
   luck.
+
+## Beating the baseline, and how to know it is real
+
+Third race run (`configs/ppo_race.yaml`): 6 million steps from scratch,
+17 minutes, the learning rate falling linearly to zero, the best model
+picked on 50 races instead of 20. The falling rate did its job: from
+900,000 steps on, almost every evaluation finished all 50 races; the
+constant-rate runs kept collapsing and recovering. On the 50 new races:
+
+| Agent | Finished | Mean time | Tacks | Over early |
+|---|---|---|---|---|
+| heuristic | 50/50 | 788 s | 6.6 | 0 |
+| PPO, constant rate, 3M (before) | 48/50 | 792 s | 17.6 | 5 |
+| **PPO, falling rate, 6M, best** | **50/50** | **785 s** | 16.3 | 6 |
+
+**Is 3 seconds real?** Means alone cannot say: race times vary by tens of
+seconds from race to race. But both sailors sailed *the same* 50 races
+(common random numbers), so compare them race by race: PPO was faster in
+40 of 50, by 3.5 s on average, with a 95% confidence interval of 2.3 to
+4.8 s. The interval excludes zero: the win is small, but it is not luck.
+The same two means from independent races would have proved nothing.
+
+**Where it wins and where it still loses.** Downwind it is faster (113 s
+and 137 s against 116 s and 142 s on the runs): it found better angles or
+spinnaker timing than the rules. It still starts later (6.0 s after the gun
+against 3.5 s) and is over early in 6 races of 50, and it tacks twice as
+often upwind for the same leg time. The start remains the place with the
+most to gain.
 
 ## Reading list
 
