@@ -34,12 +34,15 @@ Run from the command line::
 
     uv run python -m regatta_rl.agents.evaluate --agent heuristic --agent random
     uv run python -m regatta_rl.agents.evaluate --episodes 50 --set boat=nacra17
+    uv run python -m regatta_rl.agents.evaluate --agent heuristic \
+        --model runs/<run>/best_model.zip --set mode=free
 """
 
 import argparse
 import statistics
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
@@ -279,6 +282,14 @@ def main(argv: Sequence[str] | None = None) -> list[Evaluation]:
         choices=sorted(AGENTS),
         help="an agent to evaluate (repeat to compare); default: heuristic",
     )
+    parser.add_argument(
+        "--model",
+        dest="models",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="a trained model (.zip) to evaluate as well (repeat to compare)",
+    )
     parser.add_argument("--episodes", type=int, default=20, help="races per agent")
     parser.add_argument("--seed", type=int, default=0, help="first race's seed")
     parser.add_argument(
@@ -292,15 +303,18 @@ def main(argv: Sequence[str] | None = None) -> list[Evaluation]:
     args = parser.parse_args(argv)
 
     cfg = load_sim_config(overrides=tuple(args.overrides))
+    policies: list[tuple[str, Policy]] = [
+        (name, AGENTS[name](cfg))
+        for name in args.agents or ([] if args.models else ["heuristic"])
+    ]
+    if args.models:
+        # Imported here: only a trained model needs PyTorch.
+        from regatta_rl.agents.train import load_policy
+
+        policies += [(Path(path).stem, load_policy(path)) for path in args.models]
     evaluations = [
-        evaluate(
-            AGENTS[name](cfg),
-            cfg,
-            episodes=args.episodes,
-            first_seed=args.seed,
-            name=name,
-        )
-        for name in args.agents or ["heuristic"]
+        evaluate(policy, cfg, episodes=args.episodes, first_seed=args.seed, name=name)
+        for name, policy in policies
     ]
     ideal = evaluations[0].ideal_time_s
     where = "free mode" if ideal is None else cfg.course.name

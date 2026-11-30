@@ -7,7 +7,8 @@ written for the version of me that starts the next phase.
 
 Status: **Phase 2 in progress.** Phase 1 (the MDP, observation design,
 reward shaping, generalising across boats and courses, the first curriculum
-rung, how episodes end) is written up, and so is the baseline. The
+rung, how episodes end) is written up, and so are the baseline, the
+evaluation tool and the first PPO run. The
 *(Phase N)* rows below come with their phases.
 
 ## Concept map
@@ -23,9 +24,9 @@ rung, how episodes end) is written up, and so is the baseline. The
 | Episode termination vs truncation | `RegattaEnv.step` in `env.py` | [below](#when-an-episode-ends-terminated-vs-truncated) |
 | Heuristic baseline (why you need one) | `src/regatta_rl/agents/heuristic.py` | [below](#a-baseline-before-any-learning) |
 | Evaluating a policy, common random numbers | `src/regatta_rl/agents/evaluate.py` | [below](#measuring-a-sailor) |
-| Policy gradients, PPO | `configs/ppo.yaml`, `train.py` | Phase 2 |
+| Policy gradients, PPO | `configs/ppo.yaml`, `src/regatta_rl/agents/train.py` | [below](#ppo-learning-to-sail-from-nothing) |
 | Value-based methods, DQN | `configs/dqn.yaml` | Phase 2 |
-| Exploration vs exploitation | `ent_coef` in `configs/ppo.yaml` | Phase 2 |
+| Exploration vs exploitation | `ent_coef` in `configs/ppo.yaml`, `deterministic=True` in `train.py` | [below](#ppo-learning-to-sail-from-nothing) |
 | Curriculum learning | `mode: free` then `mode: race`; `train.py` stages | [below](#free-mode-the-first-rung-of-a-curriculum), more in Phase 2 |
 | Sim-to-real gap | `bridge/` | Phase 4 |
 | Domain randomisation | `sim/randomisation.py` | Phase 4 |
@@ -428,6 +429,90 @@ The heuristic is the bar: beating it is what makes training worth it.
 
 **Read the mean time with the finish rate.** It counts finished races
 only, so a policy that finishes 1 race in 20, quickly, would look fast.
+
+## PPO: learning to sail from nothing
+
+**The policy is a neural network.** 27 numbers in (the observation), 7
+numbers out: a probability for each button. Two small networks (two hidden
+layers of 64) in fact: the **actor** picks the action, the **critic**
+estimates how much reward is still to come from here, the *value* of the
+state. Training starts them random: the boat presses buttons by chance.
+
+**Policy gradient, the core idea.** After a batch of experience, look at
+each action taken and ask: did things go *better or worse than the critic
+expected*? That difference is the **advantage**. Better than expected:
+make that action a bit more likely in that situation. Worse: a bit less.
+Repeat millions of times. The critic exists only to make this comparison
+fair: "+3 reward" is good news in a bad spot and bad news in a good one.
+
+**What the P in PPO adds.** Plain policy gradient can take one step too far
+on an unlucky batch and wreck a good policy. *Proximal* Policy Optimisation
+clips each update (`clip_range: 0.2`): no action's probability may move by
+more than about 20% per update. Slower but steady, which is why PPO is the
+usual first choice.
+
+**On-policy.** PPO learns only from what the *current* policy did:
+`n_envs` x `n_steps` = 8 x 256 = 2048 steps are collected, learned from
+for `n_epochs` passes, then thrown away. Wasteful (DQN, later, keeps a
+memory of old experience), but simple and stable.
+
+**Exploration vs exploitation.** While training, the action is *drawn* from
+the probabilities, so the agent keeps trying things: that randomness is the
+exploration. The entropy bonus (`ent_coef: 0.01`) rewards it slightly for
+staying uncertain, so it does not lock onto its first habit (say, "always
+best VMG") before finding something better. When it is *judged*, and later
+when it sails for real, exploration is off: it takes its most likely action
+(`deterministic=True`).
+
+**The settings, in one line each** (all in `configs/ppo.yaml`):
+
+| Setting | Value | What it does |
+|---|---|---|
+| `gamma` | 0.99 | discount: rewards ~100 steps (50 s) ahead still count |
+| `gae_lambda` | 0.95 | how the advantage blends short- and long-range estimates |
+| `learning_rate` | 3e-4 | size of each network update |
+| `clip_range` | 0.2 | the proximal limit above |
+| `ent_coef` | 0.01 | the exploration bonus |
+| `n_envs`, `n_steps` | 8, 256 | experience per update: 2048 steps from 8 simulators |
+| `batch_size`, `n_epochs` | 256, 10 | how that experience is chewed through |
+
+**Reproducible by construction.** The run's folder holds the exact
+settings used (`ppo.yaml`), and the same seed trains the same network bit
+for bit on the CPU (`tests/test_train.py`). Without that, "this change made
+it better" could just be a luckier seed.
+
+**First run: J/70, free mode, 1 million steps, 2.6 minutes on a laptop
+CPU.** From random buttons (0 of 20 courses completed) to every buoy
+reached at 200,000 steps. Judged on 50 *new* courses (seeds 1000-1049, never
+used during training or to pick the best model):
+
+| Agent | Finished | Mean time | Tack button | Return |
+|---|---|---|---|---|
+| heuristic | 50/50 | 290 s | 1.8 / run | 1212 |
+| random buttons | 0/50 | - | 139 / run | -797 |
+| PPO, "best" model | 46/50 | 301 s | 0.1 / run | 1155 |
+| PPO, final model | 49/50 | 301 s | 0.1 / run | 1204 |
+
+Close to the heuristic, not past it yet. Three lessons in that table and
+in how the agent sails:
+
+* **Picking the best model is itself a fit.** "Best" was chosen on seeds
+  0-19, so part of its edge there was luck on those 20 courses. On new
+  courses the final model did better. The fix is the one from supervised
+  learning: judge on races that played no part in the choice.
+* **Curves are not monotonic.** At 400,000 steps the finish rate fell from
+  20/20 to 10/20, then recovered: one update that helped on average broke
+  some situations. Normal in RL, and why the best model is kept.
+* **The agent finds what the simulator does not charge for.** It almost
+  never presses the tack button (which costs 45% of the speed); it steers
+  through the wind instead. It swings across dead downwind ~17 times per
+  run, because gybing by steering is free here. And it presses the
+  spinnaker button on 36% of steps, mostly while a hoist or drop is under
+  way, when the press does nothing: a second "do nothing" button, with ~17
+  hoists per run as a side effect. None of this is a bug in PPO; it is the
+  agent being exactly as clever as the rules it was given. Whether the
+  real game charges for these is a calibration question (Phase 4), and it
+  decides whether a habit learned here survives there.
 
 ## Reading list
 

@@ -1,33 +1,62 @@
-# PPO hyperparameters — PHASE 2 PLACEHOLDER.
+# PPO training settings. Schema: PPOConfig in src/regatta_rl/agents/train.py
+# (a misspelt key is an error). Train with:
 #
-# Stable-Baselines3 defaults, written out explicitly so that every run is
-# reproducible from its config alone and so the diff when something is tuned
-# is visible in git. Tuned for real in Phase 2, on CPU/MPS.
+#   uv run python -m regatta_rl.agents.train
+#   uv run python -m regatta_rl.agents.train --set total_timesteps=200_000
+#
+# Every value here is written down, even where it is the library default, so
+# a run is reproducible from this file alone and a tuning change is a diff.
+# What each one does: docs/LEARNING.md, "PPO".
 
-algo: PPO
-seed: 42
-device: auto              # "auto" picks MPS on Apple Silicon, else CPU
+name: ppo_free                # the run's folder is runs/<name>-<date-time>/
+seed: 42                      # network initialisation and the training races
+# The policy is a tiny network (two layers of 64). For a network this small
+# the CPU is faster than the Mac's GPU: copying each step's data to the GPU
+# costs more than the arithmetic it saves.
+device: cpu
 total_timesteps: 1_000_000
 
-policy: MlpPolicy
-policy_kwargs:
-  net_arch: [64, 64]
+# The simulator: sim.yaml plus these overrides. Stage 1 of the curriculum is
+# free mode (reach buoys, no start, no rules); stage 2 (next step) is racing.
+sim_overrides: ["mode=free"]
 
-n_steps: 2048
-batch_size: 64
+# Experience is collected from n_envs simulators side by side: more varied
+# data per update, and smoother learning.
+n_envs: 8
+
+# --- the network ---------------------------------------------------------------
+# Separate "actor" (which action) and "critic" (how good is this state)
+# networks, each with these hidden layers.
+net_arch: [64, 64]
+
+# --- one PPO update ----------------------------------------------------------------
+# Collect n_steps per simulator (8 x 256 = 2048 steps), then learn from them:
+# n_epochs passes over the data in minibatches of batch_size, then throw the
+# data away (PPO is "on-policy": it only learns from its current behaviour).
+n_steps: 256
+batch_size: 256
 n_epochs: 10
-gamma: 0.99               # discount: how far ahead the agent plans
-gae_lambda: 0.95          # bias/variance trade-off in advantage estimation
-clip_range: 0.2           # PPO's trust region — the "proximal" part
-ent_coef: 0.0             # entropy bonus: raise it if exploration collapses
-vf_coef: 0.5
 learning_rate: 3.0e-4
-max_grad_norm: 0.5
+# Discount: a reward t steps away counts gamma^t. 0.99 looks ~100 steps
+# (50 s) ahead, enough to see that a tack costs now and pays later.
+gamma: 0.99
+gae_lambda: 0.95              # advantage estimation: bias/variance trade-off
+# The "proximal" in PPO: each update may change an action's probability by
+# at most ~20%, so one unlucky batch cannot wreck a good policy.
+clip_range: 0.2
+# Entropy bonus: a small reward for keeping the action choice uncertain, so
+# the agent keeps trying buttons instead of settling on the first habit.
+ent_coef: 0.01
+vf_coef: 0.5                  # weight of the critic's error in the loss
+max_grad_norm: 0.5            # caps each update's size (gradient clipping)
 
+# --- measuring progress -----------------------------------------------------------
+# Every every_steps, the policy (no exploration: always its most likely
+# action) sails the evaluation races, seeds first_seed onward: the same
+# races the heuristic is measured on. The best one is kept.
 eval:
-  n_episodes: 20
-  deterministic: true
+  every_steps: 50_000
+  episodes: 20
+  first_seed: 0
 
-logging:
-  tensorboard_dir: runs/
-  checkpoint_every_steps: 50_000
+output_dir: runs              # git-ignored: models and logs are large
