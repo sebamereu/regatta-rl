@@ -28,7 +28,7 @@ to beat the baseline. The
 | Policy gradients, PPO | `configs/ppo.yaml`, `src/regatta_rl/agents/train.py` | [below](#ppo-learning-to-sail-from-nothing) |
 | Value-based methods, DQN | `configs/dqn.yaml` | Phase 2 |
 | Exploration vs exploitation | `ent_coef` in `configs/ppo.yaml`, `deterministic=True` in `train.py` | [below](#ppo-learning-to-sail-from-nothing) |
-| Curriculum learning | `mode: free` then `mode: race`; `init_from` in `train.py` | [below](#free-mode-the-first-rung-of-a-curriculum), [tested](#racing-and-does-the-curriculum-help) |
+| Curriculum learning, start drills | `mode: free` then `mode: race`; `init_from`, `drill_envs` in `train.py` | [below](#free-mode-the-first-rung-of-a-curriculum), [tested](#racing-and-does-the-curriculum-help) |
 | Sim-to-real gap | `bridge/` | Phase 4 |
 | Domain randomisation | `sim/randomisation.py` | Phase 4 |
 
@@ -608,6 +608,41 @@ spinnaker timing than the rules. It still starts later (6.0 s after the gun
 against 3.5 s) and is over early in 6 races of 50, and it tacks twice as
 often upwind for the same leg time. The start remains the place with the
 most to gain.
+
+## Start drills: a trade-off, not a fix
+
+The start was where PPO lost: at the gun it sat 3.5 m behind the line at
+4.5 kn, crossed 4.8 s late, and was over early in 6 races of 50. It never
+flapped the sails; it waited by sailing slowly near the line. A start is
+~160 steps of a ~1,600-step race, so in whole races only ~10% of the
+experience is about it. **Start drills** (`episode.end_after_start_s`)
+cut a race off 30 s after the gun; `configs/ppo_start.yaml` trains with 4
+simulators drilling and 4 racing, starting from the agent that beat the
+heuristic, at a third of its learning rate. 3 million steps, 9 minutes.
+
+| Agent | At the gun | Clean starts cross | Over early | Race time | vs heuristic, race by race |
+|---|---|---|---|---|---|
+| heuristic | 5.2 m back, 5.5 kn | 3.5 s late | 0/50 | 788 s | - |
+| PPO before drills | 3.5 m back, 4.5 kn | 4.8 s late | 6/50 | 785 s | 3.5 s faster (2.3 to 4.8) |
+| PPO after drills | 3.7 m back, 4.7 kn | 5.7 s late | 3/50 | 784 s | 4.5 s faster (3.3 to 5.8) |
+
+**What the drills did:** halved the early starts, and paid for it by
+crossing almost a second later. The agent moved along the same trade-off
+(risk of being early against time lost being late) rather than finding a
+better start. Against the agent before the drills, the race-by-race gain
+is 1.0 s with an interval of -0.4 to +2.4 s: it includes zero, so on 50
+races it **cannot be told apart from no gain**. Reported as such.
+
+**Why practice alone did not do it**, as far as I can tell: more starts
+sharpen what the agent can already perceive and do. A good start needs a
+plan, "be here at the gun, at full speed, pointing at the line", and the
+observation gives the parts (distance, countdown, speed, bearing) but not
+the plan. The heuristic is told the plan and computes it; PPO has to find
+it, and a nearby compromise (creep up, go slightly late) is good enough to
+stop the search. Ways to go further, not tried yet: a finer timestep near
+the start, a feature for "seconds to reach the line at full speed", or a
+reward for speed across the line at the gun. Each changes the problem, so
+each would need checking against the real game first.
 
 ## Reading list
 
