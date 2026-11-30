@@ -148,6 +148,17 @@ def test_a_tack_is_charged_once_however_often_it_is_pressed() -> None:
     assert charged == pytest.approx(-2.0)
 
 
+def test_a_tack_by_steering_is_charged_like_one_with_the_button() -> None:
+    env = _steady_env()
+    env.reset(seed=0)
+    _racing(env)
+    _place(env, 0.0, 0.0, heading=5.0, speed=5.0)  # just right of the wind
+    assert _terms(env, Action.STEER_LEFT)["manoeuvre"] == (
+        env.cfg.reward.manoeuvre_penalty
+    )
+    assert _terms(env, Action.STEER_LEFT)["manoeuvre"] == 0.0  # already across
+
+
 def test_being_over_early_is_penalised_at_the_signal() -> None:
     env = _steady_env("course.prestart_s=1.0")
     env.reset(seed=0)

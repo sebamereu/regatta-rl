@@ -93,7 +93,7 @@ class EpisodeResult:
         status: The race status at the end, e.g. ``"finished"``.
         time_s: Seconds from the start of the episode (countdown included)
             to its end.
-        manoeuvres: Tacks and gybes started.
+        manoeuvres: Tacks and gybes, with the button or by steering.
         ocs: Whether the boat was over the line at the start signal.
         out_of_bounds: Whether the episode ended by leaving the area.
         episode_return: Sum of the rewards.
@@ -184,11 +184,9 @@ def run_episode(env: RegattaEnv, policy: Policy, seed: int) -> EpisodeResult:
         The episode's result.
     """
     obs, _ = env.reset(seed=seed)
-    manoeuvres, ocs, total = 0, False, 0.0
+    ocs, total = False, 0.0
     while True:
         action = Action(int(policy(obs)))
-        # Counted as the environment does: a tack pressed mid-tack is ignored.
-        manoeuvres += action is Action.TACK_GYBE and not env.boat.is_manoeuvring
         obs, reward, terminated, truncated, info = env.step(action)
         total += float(reward)
         ocs = ocs or RaceEvent.OCS.value in info["events"]
@@ -197,7 +195,7 @@ def run_episode(env: RegattaEnv, policy: Policy, seed: int) -> EpisodeResult:
                 seed=seed,
                 status=str(info["status"]),
                 time_s=float(info["t_s"]),
-                manoeuvres=manoeuvres,
+                manoeuvres=env.boat.tacks_and_gybes,
                 ocs=ocs,
                 out_of_bounds=bool(info["out_of_bounds"]),
                 episode_return=total,

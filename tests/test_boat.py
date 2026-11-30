@@ -288,6 +288,84 @@ def test_a_gybe_turns_through_dead_downwind_not_through_the_wind() -> None:
     assert boat.heading_deg == pytest.approx(180.0)  # wind straight behind
 
 
+# --- tacking and gybing by hand --------------------------------------------------
+# In the game, steering across the wind "slows down as with the button".
+
+
+def _blend(cfg: BoatConfig) -> float:
+    """Fraction of the gap to the polar speed closed in one step."""
+    return 1.0 - math.exp(-DT / cfg.inertia_time_constant_s)
+
+
+@pytest.mark.parametrize(
+    ("heading", "action", "steps"),
+    [
+        (5.0, Action.STEER_LEFT, 1),  # TWA -5 -> +7.5: through the wind
+        (355.0, Action.STEER_RIGHT, 1),  # +5 -> -7.5: the other way
+        (175.0, Action.STEER_RIGHT, 1),  # -175 -> +172.5: through dead downwind
+        (185.0, Action.STEER_LEFT, 1),  # +175 -> -172.5
+    ],
+)
+def test_steering_across_the_wind_costs_what_the_button_costs(
+    heading: float, action: Action, steps: int
+) -> None:
+    # The same turn with and without the cost: the only difference is the
+    # speed lost at the crossing, then smoothed by one step of inertia.
+    costly, free = _boat(heading, speed=5.0), _boat(heading, speed=5.0)
+    free.cfg = BoatConfig(polar=POLAR, manoeuvre=ManoeuvreConfig(speed_loss_frac=0.0))
+    _run(costly, action, steps)
+    _run(free, action, steps)
+    loss = costly.cfg.manoeuvre.speed_loss_frac
+    expected_gap = (1.0 - _blend(costly.cfg)) * 5.0 * loss
+    assert free.speed_kn - costly.speed_kn == pytest.approx(expected_gap)
+    assert costly.tacks_and_gybes == 1
+    assert free.heading_deg == pytest.approx(costly.heading_deg)
+
+
+@pytest.mark.parametrize(
+    ("heading", "action"),
+    [
+        (60.0, Action.STEER_RIGHT),  # bearing away on port: TWA -60 -> -72.5
+        (60.0, Action.STEER_LEFT),  # heading up, still port
+        (95.0, Action.STEER_RIGHT),  # across the beam (-95 -> -107.5) is no tack
+        (85.0, Action.STEER_RIGHT),  # -85 -> -97.5: across the beam either way
+    ],
+)
+def test_turning_without_crossing_the_wind_costs_nothing(
+    heading: float, action: Action
+) -> None:
+    costly, free = _boat(heading, speed=5.0), _boat(heading, speed=5.0)
+    free.cfg = BoatConfig(polar=POLAR, manoeuvre=ManoeuvreConfig(speed_loss_frac=0.0))
+    _run(costly, action, steps=1)
+    _run(free, action, steps=1)
+    assert costly.speed_kn == pytest.approx(free.speed_kn)
+    assert costly.tacks_and_gybes == 0
+
+
+def test_a_turn_back_and_forth_across_the_wind_costs_twice() -> None:
+    boat = _boat(5.0, speed=5.0)
+    boat.step(Action.STEER_LEFT, NORTHERLY, DT)  # across
+    boat.step(Action.STEER_RIGHT, NORTHERLY, DT)  # and back
+    assert boat.tacks_and_gybes == 2
+
+
+def test_a_tack_with_the_button_counts_once() -> None:
+    # The automatic turn crosses the wind too, but that is the same tack.
+    boat = _boat(heading=STARBOARD_UPWIND, speed=5.1)
+    boat.step(Action.TACK_GYBE, NORTHERLY, DT)
+    _run(boat, Action.NOTHING, steps=7)
+    assert boat.tacks_and_gybes == 1
+
+
+def test_a_wind_shift_across_the_bow_is_not_a_tack() -> None:
+    # Only the boat's own turning counts: the wind veering 10 deg past a boat
+    # sailing straight is not a manoeuvre.
+    boat = _boat(heading=355.0, speed=5.0)
+    boat.step(Action.NOTHING, NORTHERLY, DT)  # TWA +5
+    boat.step(Action.NOTHING, WindSample(direction_deg=345.0, speed_kn=10.0), DT)
+    assert boat.tacks_and_gybes == 0
+
+
 # --- flapping the sails ------------------------------------------------------
 
 

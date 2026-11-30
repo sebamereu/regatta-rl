@@ -32,6 +32,14 @@ once, holds that reduced speed through the turn, and recovers afterwards
 through inertia. That cost is why an agent should not tack on every small
 shift.
 
+**By hand it costs the same.** Steering across the wind (a tack) or across
+dead downwind (a gybe) with the arrow keys also loses
+``manoeuvre.speed_loss_frac`` of the speed, at the moment the wind changes
+side, then recovers through inertia: in the game it "slows down as with
+the button" (confirmed in play). Without this, the first PPO agent learned
+to avoid the button and gybe by steering for free, a habit the real game
+would have punished. :attr:`Boat.tacks_and_gybes` counts both kinds.
+
 Flapping the sails (yellow button, held)
 ----------------------------------------
 While ``FLAP_SAILS`` is chosen the sails are let out until they align with
@@ -67,7 +75,9 @@ Known simplifications (honest list)
 * The mirrored angle is computed from the wind when the manoeuvre starts; a
   shift during the turn does not change where it ends.
 * No leeway (sideways drift) and no current: the boat goes where it points.
-* Turning outside a manoeuvre costs no speed.
+* Turning costs no speed unless it takes the wind to the other side.
+* A wind shift that puts the wind on the other side does not count as a
+  tack or gybe; only the boat's own turning does.
 * The spinnaker switches polars instantly when it has filled; there is no
   partial effect while hoisting.
 * Best VMG decides upwind or downwind from the current angle alone; it knows
@@ -227,6 +237,8 @@ class Boat:
         self.flapping = False
         self._spinnaker_timer_s = 0.0
         self._manoeuvre: _Manoeuvre | None = None
+        #: Tacks and gybes so far, with the button or by hand.
+        self.tacks_and_gybes = 0
 
     # --- state the observation (step 5) will read ---------------------------
 
@@ -292,9 +304,12 @@ class Boat:
             self._start_manoeuvre(wind)
             self._continue_manoeuvre(dt_s)
         else:
+            side_before = self.twa_deg(wind)
             self._apply(action, dt_s)
             if self.best_vmg_on:
                 self._steer_to_best_vmg(wind, dt_s)
+            if _changed_side(side_before, self.twa_deg(wind)):
+                self._lose_manoeuvre_speed()  # a tack or gybe by hand
             self._follow_polar(wind, dt_s)
         self._tick_spinnaker(dt_s)
         self._move(dt_s)
@@ -374,7 +389,12 @@ class Boat:
             # From +150 to -150 that is 2*150 - 360 = -60 deg, anticlockwise.
             turn -= math.copysign(360.0, twa)
         self._manoeuvre = _Manoeuvre(start_heading_deg=self.heading_deg, turn_deg=turn)
+        self._lose_manoeuvre_speed()
+
+    def _lose_manoeuvre_speed(self) -> None:
+        """The cost of a tack or gybe, by button or by hand, and count it."""
         self.speed_kn *= 1.0 - self.cfg.manoeuvre.speed_loss_frac
+        self.tacks_and_gybes += 1
 
     def _continue_manoeuvre(self, dt_s: float) -> None:
         m = self._manoeuvre
@@ -390,6 +410,25 @@ class Boat:
         heading = math.radians(self.heading_deg)
         self.x_m += distance * math.sin(heading)
         self.y_m += distance * math.cos(heading)
+
+
+def _changed_side(twa_before_deg: float, twa_after_deg: float) -> bool:
+    """Whether one step's turn took the wind to the other side of the boat.
+
+    The sign of the TWA says which side the wind is on, so a change of sign
+    is a tack (the bow crossed the wind) or a gybe (the stern crossed it).
+    Which one does not matter here: both cost the same. A step turns at most
+    ``turn_rate * dt``, far less than 90 deg, so the sign cannot change any
+    other way (say, from -95 to +95 deg).
+
+    Args:
+        twa_before_deg: Signed TWA before the step.
+        twa_after_deg: Signed TWA after it, in the same wind.
+
+    Returns:
+        ``True`` for a tack or gybe.
+    """
+    return (twa_before_deg >= 0.0) != (twa_after_deg >= 0.0)
 
 
 def _validate(cfg: BoatConfig) -> None:

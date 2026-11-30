@@ -89,6 +89,14 @@ def test_only_tacks_that_start_are_counted() -> None:
     assert not result.finished
 
 
+def test_tacks_by_steering_are_counted_too() -> None:
+    # Held left from a beam reach, the boat turns circles: across the wind
+    # and across dead downwind, once each per 360 deg (25 deg/s: 14.4 s).
+    short = load_sim_config(overrides=("boat=j70", "max_episode_steps=60"))
+    result = run_episode(RegattaEnv(short), Always(Action.STEER_LEFT), seed=0)
+    assert result.manoeuvres in (4, 5)  # 30 s of turning: just over 2 circles
+
+
 def test_a_boat_that_never_steers_sails_off_the_course(cfg: SimConfig) -> None:
     result = run_episode(RegattaEnv(cfg), Always(Action.NOTHING), seed=0)
     assert result.out_of_bounds

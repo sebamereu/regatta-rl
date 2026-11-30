@@ -77,7 +77,8 @@ term, and the failure it prevents, at length.
   by where that stretch begins and ends: loops, zig-zags and hanging back at
   the start earn nothing. This is *potential-based shaping*.
 * **mark_rounding** / **finish**: the sparse true objective.
-* **manoeuvre**: ``manoeuvre_penalty`` per tack or gybe started.
+* **manoeuvre**: ``manoeuvre_penalty`` per tack or gybe started, with the
+  button or by steering across the wind.
 * **timestep**: ``timestep_penalty`` every step: time passing costs.
 * **ocs**: ``ocs_penalty`` for being over the line at the start signal.
 * **out_of_bounds**: ``out_of_bounds_penalty`` for leaving the area, so that
@@ -509,11 +510,12 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
         boat, tracker = self.boat, self.tracker
         p0 = (boat.x_m, boat.y_m)
         remaining_before = tracker.remaining_m(p0)
-        manoeuvre_started = act is Action.TACK_GYBE and not boat.is_manoeuvring
+        tacks_before = boat.tacks_and_gybes
 
         boat.step(act, self.wind.at(self.t_s, *p0), self.cfg.dt_s)
         self.t_s += self.cfg.dt_s
         self.steps += 1
+        manoeuvre_started = boat.tacks_and_gybes > tacks_before  # button or hand
         p1 = (boat.x_m, boat.y_m)
         events = tracker.update(self.t_s, p0, p1)
         remaining_after = tracker.remaining_m(p1)
