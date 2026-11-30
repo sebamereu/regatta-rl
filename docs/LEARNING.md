@@ -8,7 +8,7 @@ written for the version of me that starts the next phase.
 Status: **Phase 2 in progress.** Phase 1 (the MDP, observation design,
 reward shaping, generalising across boats and courses, the first curriculum
 rung, how episodes end) is written up, and so are the baseline, the
-evaluation tool and the first PPO run. The
+evaluation tool, the first PPO runs and the curriculum test. The
 *(Phase N)* rows below come with their phases.
 
 ## Concept map
@@ -27,7 +27,7 @@ evaluation tool and the first PPO run. The
 | Policy gradients, PPO | `configs/ppo.yaml`, `src/regatta_rl/agents/train.py` | [below](#ppo-learning-to-sail-from-nothing) |
 | Value-based methods, DQN | `configs/dqn.yaml` | Phase 2 |
 | Exploration vs exploitation | `ent_coef` in `configs/ppo.yaml`, `deterministic=True` in `train.py` | [below](#ppo-learning-to-sail-from-nothing) |
-| Curriculum learning | `mode: free` then `mode: race`; `train.py` stages | [below](#free-mode-the-first-rung-of-a-curriculum), more in Phase 2 |
+| Curriculum learning | `mode: free` then `mode: race`; `init_from` in `train.py` | [below](#free-mode-the-first-rung-of-a-curriculum), [tested](#racing-and-does-the-curriculum-help) |
 | Sim-to-real gap | `bridge/` | Phase 4 |
 | Domain randomisation | `sim/randomisation.py` | Phase 4 |
 
@@ -532,6 +532,53 @@ The free gybes are gone: it now tacks about as often as the heuristic,
 still mostly by steering (which costs the same, so it is a free choice).
 It still hoists the spinnaker ~11 times a run, which is allowed in the
 game too; whether it costs anything there is a question for Phase 4.
+
+## Racing, and does the curriculum help?
+
+Two PPO runs in race mode (J/70, windward-leeward), 3 million steps each,
+8 minutes each on the laptop, identical settings (`configs/ppo_race.yaml`).
+One starts from a random network; the other starts from the free-mode
+agent (`--from`), the curriculum. Judged on 50 new races (seeds 1000-1049):
+
+| Agent | Finished | Mean time | vs ideal | Tacks | Over early |
+|---|---|---|---|---|---|
+| heuristic | 50/50 | 788 s | 1.08x | 6.6 | 0 |
+| PPO from scratch, best | 50/50 | 862 s | 1.18x | 15.2 | 5 |
+| PPO from scratch, final | 48/50 | 792 s | 1.08x | 17.6 | 5 |
+| PPO curriculum, best | 50/50 | 801 s | 1.09x | 15.1 | 12 |
+| PPO curriculum, final | 37/50 | 846 s | 1.15x | 13.6 | 10 |
+
+**Where the time goes** (30 races, seconds per leg and tacks per leg):
+
+| Agent | Crosses the line | Beat 1 | Run 1 | Beat 2 | Run 2 |
+|---|---|---|---|---|---|
+| heuristic | 3.4 s after the gun | 230 s, 2.5 | 116 s, 1.0 | 216 s, 1.0 | 142 s, 1.0 |
+| PPO from scratch, final | 7.6 s after | 232 s, 5.2 | 114 s, 2.7 | 221 s, 5.3 | 139 s, 2.0 |
+
+**What this says.**
+
+* **PPO sails the legs as well as the rules do**, a little faster
+  downwind, a little slower upwind, with twice the tacks. It loses the
+  race **at the start**: late across the line, and over early in 1 race in
+  10. A start is a timing problem: the reward for it (progress after the
+  gun, -20 for being early) arrives long after the decisions that decide
+  it (where to wait, when to go), which is exactly the kind of credit
+  assignment RL finds hardest. The heuristic does it with arithmetic.
+* **The curriculum did not help here.** From scratch, PPO was finishing
+  races after 200,000 steps, as fast as the curriculum run. The progress
+  reward is dense enough that racing is not much harder to *start*
+  learning than free mode, and the free-mode agent brought habits (more
+  tacks, earlier starts) that cost as much as its sailing saved. A
+  curriculum pays when the full task gives almost no signal; this one does
+  not. Measuring that, instead of assuming it, was the point of running
+  both.
+* **Long runs wobble.** Both runs dip now and then (one evaluation at
+  2.7M steps finished 13 of 20), and the curriculum's final model is far
+  worse than its best. A learning rate that shrinks over training is the
+  usual remedy, together with keeping the best model.
+* **"Best" again chosen on seeds 0-19:** the scratch run's "best" was
+  slower on new races than its final model. Small evaluation sets reward
+  luck.
 
 ## Reading list
 
