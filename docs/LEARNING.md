@@ -504,15 +504,34 @@ in how the agent sails:
   20/20 to 10/20, then recovered: one update that helped on average broke
   some situations. Normal in RL, and why the best model is kept.
 * **The agent finds what the simulator does not charge for.** It almost
-  never presses the tack button (which costs 45% of the speed); it steers
-  through the wind instead. It swings across dead downwind ~17 times per
-  run, because gybing by steering is free here. And it presses the
-  spinnaker button on 36% of steps, mostly while a hoist or drop is under
-  way, when the press does nothing: a second "do nothing" button, with ~17
-  hoists per run as a side effect. None of this is a bug in PPO; it is the
-  agent being exactly as clever as the rules it was given. Whether the
-  real game charges for these is a calibration question (Phase 4), and it
-  decides whether a habit learned here survives there.
+  never pressed the tack button (which costs 45% of the speed); it steered
+  through the wind instead, and swung across dead downwind ~17 times per
+  run, because gybing by steering was free here. It also pressed the
+  spinnaker button on 36% of steps, mostly while a hoist or drop was under
+  way, when the press does nothing: a second "do nothing" button. None of
+  this is a bug in PPO; it is the agent being exactly as clever as the
+  rules it was given.
+
+**The fix: ask the game, then charge the right price.** In the game,
+steering across the wind or across dead downwind "slows down as with the
+button", and a spinnaker press mid-hoist is ignored. So the simulator now
+charges a hand tack or gybe exactly like the button (same speed loss, same
+reward penalty, same count), and the spinnaker stays as it was. The rule is
+*make the simulator match the game*, not *forbid what the agent found*: a
+ban would hide the question of whether the habit is good in the real game.
+
+Second run, same settings, the new rules, the same 50 new courses:
+
+| Agent | Finished | Mean time | Tacks and gybes | Return |
+|---|---|---|---|---|
+| heuristic | 50/50 | 290 s | 2.0 / run | 1212 |
+| PPO, "best" model | 48/50 | 309 s | 2.1 / run | 1184 |
+| PPO, final model | 49/50 | 325 s | 2.6 / run | 1198 |
+
+The free gybes are gone: it now tacks about as often as the heuristic,
+still mostly by steering (which costs the same, so it is a free choice).
+It still hoists the spinnaker ~11 times a run, which is allowed in the
+game too; whether it costs anything there is a question for Phase 4.
 
 ## Reading list
 
