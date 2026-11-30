@@ -28,11 +28,12 @@ jobs:
       # fails the build if uv.lock is out of date with pyproject.toml, so a
       # dependency change cannot land without its lockfile.
       #
-      # Core + dev + the simulator's Gymnasium. Not `train`: the tests never
-      # need PyTorch, and downloading it on every push would make CI slow.
-      # Each phase adds the extra it first needs here.
+      # Core + dev + the simulator's Gymnasium, the renderer, and (from
+      # Phase 2) `train`: stable-baselines3 and PyTorch, whose CPU-only Linux
+      # build pyproject.toml selects. The uv cache above keeps the PyTorch
+      # download to the first run. Each phase adds the extra it first needs.
       - name: Install dependencies
-        run: uv sync --frozen --extra sim --extra render
+        run: uv sync --frozen --extra sim --extra render --extra train
 
       - name: Lint
         run: uv run ruff check .
