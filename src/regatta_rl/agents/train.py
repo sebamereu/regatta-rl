@@ -29,6 +29,8 @@ Run it::
 
     uv run python -m regatta_rl.agents.train
     uv run python -m regatta_rl.agents.train --set total_timesteps=200_000
+    uv run python -m regatta_rl.agents.train --config ppo_race \
+        --from runs/<free-mode run>/best_model.zip
 """
 
 import argparse
@@ -91,6 +93,9 @@ class PPOConfig:
         max_grad_norm: Gradient clipping threshold.
         eval: Evaluation settings.
         output_dir: Where run folders are created (relative to the repo).
+        init_from: A saved model (``.zip``) whose network weights the
+            training starts from, instead of a random network: the next
+            stage of a curriculum. ``None`` starts from scratch.
     """
 
     name: str = "ppo"
@@ -112,6 +117,7 @@ class PPOConfig:
     max_grad_norm: float = 0.5
     eval: EvalConfig = field(default_factory=EvalConfig)
     output_dir: str = "runs"
+    init_from: str | None = None
 
 
 def load_ppo_config(name: str = "ppo", overrides: Sequence[str] = ()) -> PPOConfig:
@@ -162,6 +168,38 @@ def load_policy(path: str | Path) -> Policy:
         A function from one observation to one action.
     """
     return model_policy(PPO.load(path, device="cpu"))
+
+
+def start_from(model: PPO, path: Path) -> None:
+    """Copy a saved model's network weights into ``model``: a curriculum step.
+
+    Only the network (actor and critic) is copied. The settings (learning
+    rate, entropy bonus, ...) stay ``model``'s own, and the optimiser starts
+    afresh, so the next stage can be tuned independently of the last.
+
+    This works because free mode and race mode share one observation and
+    one action space (see ``docs/LEARNING.md``): the network's inputs and
+    outputs mean the same thing in both.
+
+    Args:
+        model: The new model, built with the current settings.
+        path: A ``.zip`` written by :func:`train`.
+
+    Raises:
+        FileNotFoundError: If there is no such file.
+        ValueError: If the saved network has a different shape (another
+            ``net_arch``, or another observation or action space).
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"init_from: no model at {path}")
+    saved = PPO.load(path, device=model.device)
+    try:
+        model.policy.load_state_dict(saved.policy.state_dict())
+    except RuntimeError as error:
+        raise ValueError(
+            f"init_from: {path} has a different network shape (another "
+            "net_arch, or another observation or action space)"
+        ) from error
 
 
 class EvalCallback(BaseCallback):
@@ -288,8 +326,10 @@ def train(cfg: PPOConfig, run_dir: Path | None = None) -> TrainResult:
         f"{cfg.total_timesteps:,} steps -> {run_dir}",
         flush=True,
     )
+    if cfg.init_from is not None:
+        start_from(model, Path(cfg.init_from))
     callback.init_callback(model)  # so the untrained policy can be measured
-    callback.run_evaluation()  # step 0: the untrained policy, for reference
+    callback.run_evaluation()  # step 0: where training starts, for reference
     model.learn(cfg.total_timesteps, callback=callback)
     model.save(run_dir / "final_model.zip")
     envs.close()
@@ -308,6 +348,13 @@ def main(argv: Sequence[str] | None = None) -> TrainResult:
     parser = argparse.ArgumentParser(description="Train a PPO sailor in the simulator.")
     parser.add_argument("--config", default="ppo", help="config name or path")
     parser.add_argument(
+        "--from",
+        dest="init_from",
+        default=None,
+        metavar="MODEL",
+        help="start from this saved model's network (a curriculum's next stage)",
+    )
+    parser.add_argument(
         "--set",
         dest="overrides",
         action="append",
@@ -316,7 +363,10 @@ def main(argv: Sequence[str] | None = None) -> TrainResult:
         help="override a ppo.yaml setting, e.g. --set total_timesteps=200_000",
     )
     args = parser.parse_args(argv)
-    result = train(load_ppo_config(args.config, tuple(args.overrides)))
+    overrides = list(args.overrides)
+    if args.init_from is not None:
+        overrides.append(f"init_from={args.init_from}")
+    result = train(load_ppo_config(args.config, tuple(overrides)))
     print(f"Done. Best and final models in {result.run_dir}")
     return result
 

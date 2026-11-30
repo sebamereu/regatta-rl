@@ -15,7 +15,7 @@ from regatta_rl.config import (
     resolve_config_path,
 )
 
-SHIPPED_CONFIGS = ["sim", "ppo", "controls"]
+SHIPPED_CONFIGS = ["sim", "ppo", "ppo_race", "controls"]
 
 
 # A throwaway schema, so these tests exercise the loader rather than any one

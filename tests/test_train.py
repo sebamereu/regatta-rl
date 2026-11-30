@@ -15,10 +15,12 @@ import numpy as np
 import torch
 from omegaconf import OmegaConf
 from omegaconf.errors import OmegaConfBaseException
+from stable_baselines3 import PPO
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import VecEnv
 
 from regatta_rl.agents import train as train_module
+from regatta_rl.agents.evaluate import evaluate
 from regatta_rl.agents.evaluate import main as evaluate_main
 from regatta_rl.agents.train import (
     PPOConfig,
@@ -26,10 +28,11 @@ from regatta_rl.agents.train import (
     load_policy,
     load_ppo_config,
     main,
+    start_from,
     train,
 )
 from regatta_rl.sim.boat import Action
-from regatta_rl.sim.env import OBS_NAMES, RegattaEnv
+from regatta_rl.sim.env import OBS_NAMES, RegattaEnv, load_sim_config
 
 #: A run of 256 steps in short free-mode episodes: seconds, not minutes.
 TINY = (
@@ -179,10 +182,87 @@ def test_the_same_seed_trains_the_same_network(tmp_path: Path) -> None:
     assert not torch.equal(weights[0], weights[2])
 
 
-def test_the_command_line_trains(tmp_path: Path) -> None:
-    result = main(
-        [*(f"--set={o}" for o in TINY), f"--set=output_dir={tmp_path}", "--set=name=x"]
+# --- the next stage of a curriculum --------------------------------------------------
+
+
+def _envs(run: TrainResult) -> VecEnv:
+    envs = run.model.get_env()
+    assert envs is not None
+    return envs
+
+
+def _weights(model: PPO) -> torch.Tensor:
+    return torch.cat([p.detach().flatten() for p in model.policy.parameters()])
+
+
+def test_the_race_config_is_the_free_config_but_racing() -> None:
+    free, race = load_ppo_config("ppo"), load_ppo_config("ppo_race")
+    assert race.sim_overrides == ["mode=race"]
+    assert race.init_from is None
+    # Same learning settings: scratch and curriculum differ only in the start.
+    for key in (
+        "net_arch",
+        "n_steps",
+        "batch_size",
+        "n_epochs",
+        "learning_rate",
+        "gamma",
+        "gae_lambda",
+        "clip_range",
+        "ent_coef",
+        "seed",
+    ):
+        assert getattr(race, key) == getattr(free, key), key
+
+
+def test_training_can_start_from_a_saved_network(run: TrainResult) -> None:
+    saved = run.run_dir / "final_model.zip"
+    fresh = PPO("MlpPolicy", _envs(run), policy_kwargs={"net_arch": [64, 64]})
+    assert not torch.equal(_weights(fresh), _weights(run.model))
+    start_from(fresh, saved)
+    assert torch.equal(_weights(fresh), _weights(PPO.load(saved, device="cpu")))
+
+
+def test_the_starting_model_is_measured_first_and_recorded(
+    run: TrainResult, tmp_path: Path
+) -> None:
+    # Racing (40-step races) from the free-mode model: step 0 measures the
+    # starting model, not a random network, and ppo.yaml says where from.
+    source = run.run_dir / "final_model.zip"
+    cfg = _tiny(f"init_from={source}", "sim_overrides=[mode=race,max_episode_steps=40]")
+    result = train(cfg, tmp_path)
+    expected = evaluate(
+        load_policy(source),
+        load_sim_config(overrides=("mode=race", "max_episode_steps=40")),
+        episodes=2,
     )
+    assert result.history[0][1].episodes == expected.episodes
+    assert OmegaConf.load(tmp_path / "ppo.yaml").init_from == str(source)
+
+
+def test_a_network_of_another_shape_is_refused(run: TrainResult) -> None:
+    other = PPO("MlpPolicy", _envs(run), policy_kwargs={"net_arch": [32]})
+    with pytest.raises(ValueError, match="different network shape"):
+        start_from(other, run.run_dir / "final_model.zip")
+
+
+def test_a_missing_model_is_refused(run: TrainResult, tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="no model at"):
+        start_from(run.model, tmp_path / "nothing.zip")
+
+
+def test_the_command_line_trains(tmp_path: Path, run: TrainResult) -> None:
+    source = run.run_dir / "final_model.zip"
+    result = main(
+        [
+            *(f"--set={o}" for o in TINY),
+            f"--set=output_dir={tmp_path}",
+            "--set=name=x",
+            "--from",
+            str(source),
+        ]
+    )
+    assert OmegaConf.load(result.run_dir / "ppo.yaml").init_from == str(source)
     assert result.run_dir.parent == tmp_path
     assert result.run_dir.name.startswith("x-")
     assert (result.run_dir / "final_model.zip").is_file()
