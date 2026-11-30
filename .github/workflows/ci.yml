@@ -31,9 +31,13 @@ jobs:
       # Core + dev + the simulator's Gymnasium, the renderer, and (from
       # Phase 2) `train`: stable-baselines3 and PyTorch, whose CPU-only Linux
       # build pyproject.toml selects. The uv cache above keeps the PyTorch
-      # download to the first run. Each phase adds the extra it first needs.
+      # download to the first run. From Phase 3, `live`: the Playwright
+      # library only, for type checking and unit tests. No browser is
+      # installed, so the test that drives a real one skips itself here,
+      # and nothing in CI ever opens the game. Each phase adds the extra
+      # it first needs.
       - name: Install dependencies
-        run: uv sync --frozen --extra sim --extra render --extra train
+        run: uv sync --frozen --extra sim --extra render --extra train --extra live
 
       - name: Lint
         run: uv run ruff check .

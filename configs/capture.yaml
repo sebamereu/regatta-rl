@@ -1,0 +1,26 @@
+# Recording the game while YOU play it: screenshots of one browser page.
+# Schema: CaptureConfig in src/regatta_rl/perception/capture.py.
+#
+#   uv run python -m regatta_rl.perception.capture
+#
+# The program opens a dedicated Chromium window, you log in and sail by hand
+# (tutorial or practice modes only: docs/ETHICS.md), and it saves a
+# screenshot of that page every interval_s. It sends no keys and no clicks.
+# The window size comes from configs/controls.yaml (viewport), so every
+# recording, dataset and click position shares one size.
+
+# Where the window opens; navigate to the game from there yourself.
+url: https://www.virtualregatta.com/en/inshore-game/
+
+interval_s: 0.5               # 2 frames per second: the simulator's dt_s
+
+# JPEG at quality 95 keeps the HUD's digits sharp at ~1/8 the size of PNG
+# (a 1280x800 PNG is ~1 MB: 10 minutes would be 1.2 GB).
+image_format: jpeg            # or png
+jpeg_quality: 95
+
+# Recordings and the browser profile (so you stay logged in between
+# sessions) live under data/, which git ignores: screenshots of the game
+# are not ours to redistribute, and a profile holds login cookies.
+output_dir: data/recordings
+profile_dir: data/browser-profile
