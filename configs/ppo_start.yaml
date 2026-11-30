@@ -1,0 +1,46 @@
+# Start practice: refine a racing agent's start with start drills. Same
+# schema as ppo.yaml (PPOConfig in src/regatta_rl/agents/train.py), where
+# each setting is explained; only what differs from ppo_race.yaml is
+# commented here. Meant to start from a trained racing agent:
+#
+#   uv run python -m regatta_rl.agents.train --config ppo_start \
+#       --from runs/<race run>/best_model.zip
+
+name: ppo_start
+seed: 42
+device: cpu
+total_timesteps: 3_000_000
+
+sim_overrides: ["mode=race"]
+
+# 4 of the 8 simulators sail start drills: countdown, start, 30 s of racing,
+# then the episode is cut off. The other 4 sail whole races, so the rest of
+# the race is not forgotten. Half the experience is now about the start,
+# against ~10% in whole races.
+n_envs: 8
+drill_envs: 4
+drill_seconds: 30.0
+
+net_arch: [64, 64]
+n_steps: 256
+batch_size: 256
+n_epochs: 10
+# Lower than ppo_race.yaml (3e-4): this refines an agent that already races
+# well, and big updates could knock over what it knows.
+learning_rate: 1.0e-4
+lr_schedule: linear
+gamma: 0.99
+gae_lambda: 0.95
+clip_range: 0.2
+ent_coef: 0.01
+vf_coef: 0.5
+max_grad_norm: 0.5
+
+# Judged on whole races, as always: the drills are practice, not the test.
+eval:
+  every_steps: 100_000
+  episodes: 50
+  first_seed: 0
+
+output_dir: runs
+init_from: null              # set with --from

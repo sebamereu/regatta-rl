@@ -280,6 +280,32 @@ def test_the_time_limit_truncates_rather_than_terminates() -> None:
         assert truncated == (i == 4)
 
 
+def test_a_start_drill_is_cut_off_after_the_start_as_a_truncation() -> None:
+    # 80 s countdown + 10 s of racing = 90 s = step 180 of 0.5 s.
+    env = _env("episode.end_after_start_s=10")
+    env.reset(seed=0)
+    for step in range(1, 181):
+        _, _, terminated, truncated, _ = env.step(Action.NOTHING)
+        assert not terminated
+        assert truncated == (step == 180), step
+
+
+def test_without_a_drill_the_race_goes_on_after_the_start() -> None:
+    env = _env()
+    env.reset(seed=0)
+    for _ in range(400):  # 200 s, well past the start
+        _, _, terminated, truncated, _ = env.step(Action.FLAP_SAILS)
+        assert not (terminated or truncated)
+
+
+def test_start_drills_do_not_apply_in_free_mode() -> None:
+    env = _env("mode=free", "episode.end_after_start_s=1")
+    env.reset(seed=0)
+    for _ in range(400):
+        _, _, terminated, truncated, _ = env.step(Action.FLAP_SAILS)
+        assert not (terminated or truncated)
+
+
 # --- rejecting bad settings --------------------------------------------------
 
 
@@ -291,6 +317,7 @@ def test_the_time_limit_truncates_rather_than_terminates() -> None:
         ("episode.start_behind_min_m=200", "start_behind_min_m <= start_behind_max_m"),
         ("episode.start_heading_noise_deg=90", r"\[0, 90\)"),
         ("episode.out_of_bounds_m=300", "beyond the course"),
+        ("episode.end_after_start_s=0", "end_after_start_s must be > 0"),
     ],
 )
 def test_bad_settings_are_rejected(override: str, message: str) -> None:

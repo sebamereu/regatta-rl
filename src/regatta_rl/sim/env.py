@@ -93,7 +93,8 @@ them differently:
   **out of bounds**. Nothing comes after this state, so its future value is
   zero.
 * **truncated**: the episode was cut off by the time limit
-  (``max_episode_steps``) while the race was still on. The boat could have
+  (``max_episode_steps``), or at the end of a start drill
+  (``episode.end_after_start_s``), while the race was still on. The boat could have
   kept going, so an algorithm should still estimate what would have come
   next, rather than treat the cut-off as an ending. Mixing the two up is a
   classic, quiet RL bug.
@@ -216,12 +217,17 @@ class EpisodeConfig:
         start_behind_max_m: Furthest start position from the line.
         start_heading_noise_deg: Random offset from a beam reach.
         out_of_bounds_m: Distance from the course centre that ends an episode.
+        end_after_start_s: Race mode only: cut the episode off this many
+            seconds after the start signal, a *start drill*. ``None`` (the
+            default) sails the whole race. The cut is a truncation, not a
+            termination: the race could have gone on.
     """
 
     start_behind_min_m: float = 50.0
     start_behind_max_m: float = 150.0
     start_heading_noise_deg: float = 30.0
     out_of_bounds_m: float = 1200.0
+    end_after_start_s: float | None = None
 
 
 @dataclass
@@ -522,7 +528,9 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
 
         out_of_bounds = self._out_of_bounds(p1)
         terminated = out_of_bounds or tracker.status is RaceStatus.FINISHED
-        truncated = not terminated and self.steps >= self.cfg.max_episode_steps
+        truncated = not terminated and (
+            self.steps >= self.cfg.max_episode_steps or self._drill_over()
+        )
         terms = self._reward_terms(
             remaining_before - remaining_after,
             events,
@@ -564,6 +572,13 @@ class RegattaEnv(gym.Env[NDArray[np.float32], np.int64]):
             self._renderer = None
 
     # --- internals -----------------------------------------------------------
+
+    def _drill_over(self) -> bool:
+        """Whether a start drill has run its time after the signal."""
+        end = self.cfg.episode.end_after_start_s
+        if end is None or self.free_mode:
+            return False
+        return self.t_s >= self.cfg.course.prestart_s + end - 1e-9
 
     def _out_of_bounds(self, p: Point) -> bool:
         """Whether ``p`` is outside the area this mode allows."""
@@ -735,6 +750,11 @@ def _validate(cfg: SimConfig) -> None:
         raise ValueError(
             f"need 0 <= start_behind_min_m <= start_behind_max_m, got "
             f"{ep.start_behind_min_m} and {ep.start_behind_max_m}"
+        )
+    if ep.end_after_start_s is not None and ep.end_after_start_s <= 0.0:
+        raise ValueError(
+            f"episode.end_after_start_s must be > 0 (or null), "
+            f"got {ep.end_after_start_s}"
         )
     if not 0.0 <= ep.start_heading_noise_deg < 90.0:
         raise ValueError(

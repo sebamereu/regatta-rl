@@ -36,17 +36,19 @@ Run it::
 import argparse
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+import gymnasium as gym
 import numpy as np
 from numpy.typing import NDArray
 from omegaconf import OmegaConf
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
-from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.logger import configure as configure_logger
+from stable_baselines3.common.monitor import Monitor
+from stable_baselines3.common.vec_env import DummyVecEnv, VecEnv
 
 from regatta_rl.agents.evaluate import Evaluation, Policy, evaluate
 from regatta_rl.config import PROJECT_ROOT, load_structured
@@ -80,6 +82,9 @@ class PPOConfig:
         total_timesteps: Simulator steps to train for, over all copies.
         sim_overrides: Changes to ``sim.yaml``, e.g. ``["mode=free"]``.
         n_envs: Simulators run side by side.
+        drill_envs: How many of them sail start drills instead of whole
+            races (race mode only): see :func:`make_envs`.
+        drill_seconds: How long after the gun a start drill ends.
         net_arch: Hidden layer sizes of the actor and of the critic.
         n_steps: Steps collected per simulator before each update.
         batch_size: Minibatch size.
@@ -106,6 +111,8 @@ class PPOConfig:
     total_timesteps: int = 1_000_000
     sim_overrides: list[str] = field(default_factory=list)
     n_envs: int = 8
+    drill_envs: int = 0
+    drill_seconds: float = 30.0
     net_arch: list[int] = field(default_factory=lambda: [64, 64])
     n_steps: int = 256
     batch_size: int = 256
@@ -202,6 +209,45 @@ def load_policy(path: str | Path) -> Policy:
         A function from one observation to one action.
     """
     return model_policy(PPO.load(path, device="cpu"))
+
+
+def make_envs(cfg: PPOConfig, sim: SimConfig) -> VecEnv:
+    """The ``n_envs`` simulators that experience is collected from.
+
+    The last ``drill_envs`` of them sail *start drills*: the countdown, the
+    start, and ``drill_seconds`` of racing, then the episode is cut off
+    (``episode.end_after_start_s``). A whole race is ~1,600 steps of which
+    the start is ~160; a drill is almost all start. Mixing drills with whole
+    races practises the start several times more often for the same number
+    of steps, without forgetting the rest of the race.
+
+    Each simulator is wrapped in a ``Monitor`` (episode statistics for the
+    logs) and seeded ``seed``, ``seed + 1``, ... at its first reset, as
+    stable-baselines3's ``make_vec_env`` does.
+
+    Args:
+        cfg: The PPO settings.
+        sim: The simulator settings for whole races.
+
+    Returns:
+        The simulators, side by side.
+    """
+    drill = replace(
+        sim, episode=replace(sim.episode, end_after_start_s=cfg.drill_seconds)
+    )
+    first_drill = cfg.n_envs - cfg.drill_envs
+
+    def maker(rank: int) -> Callable[[], gym.Env[NDArray[np.float32], np.int64]]:
+        def make() -> gym.Env[NDArray[np.float32], np.int64]:
+            env = RegattaEnv(drill if rank >= first_drill else sim)
+            env.action_space.seed(cfg.seed + rank)
+            return Monitor(env)
+
+        return make
+
+    envs = DummyVecEnv([maker(rank) for rank in range(cfg.n_envs)])
+    envs.seed(cfg.seed)
+    return envs
 
 
 def start_from(model: PPO, path: Path) -> None:
@@ -332,7 +378,7 @@ def train(cfg: PPOConfig, run_dir: Path | None = None) -> TrainResult:
     run_dir.mkdir(parents=True, exist_ok=True)
     OmegaConf.save(OmegaConf.structured(cfg), run_dir / "ppo.yaml")
 
-    envs = make_vec_env(lambda: RegattaEnv(sim), n_envs=cfg.n_envs, seed=cfg.seed)
+    envs = make_envs(cfg, sim)
     model = PPO(
         "MlpPolicy",
         envs,
@@ -419,6 +465,13 @@ def _validate(cfg: PPOConfig) -> None:
     for key, value in positive.items():
         if value < 1:
             raise ValueError(f"{key} must be >= 1, got {value}")
+    if not 0 <= cfg.drill_envs <= cfg.n_envs:
+        raise ValueError(
+            f"drill_envs must be between 0 and n_envs ({cfg.n_envs}), "
+            f"got {cfg.drill_envs}"
+        )
+    if cfg.drill_seconds <= 0.0:
+        raise ValueError(f"drill_seconds must be > 0, got {cfg.drill_seconds}")
     if cfg.batch_size > cfg.n_steps * cfg.n_envs:
         raise ValueError(
             f"batch_size ({cfg.batch_size}) must be <= n_steps * n_envs "

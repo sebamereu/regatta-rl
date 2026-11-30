@@ -4,7 +4,6 @@ These check the pipeline, not the learning: runs of a few hundred steps,
 far too short to learn to sail, but long enough to exercise every piece.
 """
 
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,10 +15,8 @@ import torch
 from omegaconf import OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 from stable_baselines3 import PPO
-from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import VecEnv
 
-from regatta_rl.agents import train as train_module
 from regatta_rl.agents.evaluate import evaluate
 from regatta_rl.agents.evaluate import main as evaluate_main
 from regatta_rl.agents.train import (
@@ -29,11 +26,12 @@ from regatta_rl.agents.train import (
     load_policy,
     load_ppo_config,
     main,
+    make_envs,
     start_from,
     train,
 )
 from regatta_rl.sim.boat import Action
-from regatta_rl.sim.env import OBS_NAMES, RegattaEnv, load_sim_config
+from regatta_rl.sim.env import OBS_NAMES, load_sim_config
 
 #: A run of 256 steps in short free-mode episodes: seconds, not minutes.
 TINY = (
@@ -79,6 +77,9 @@ def test_a_misspelt_setting_is_an_error() -> None:
         ("learning_rate=0", "learning_rate and clip_range must be > 0"),
         ("ent_coef=-0.01", "ent_coef must be >= 0"),
         ("lr_schedule=cosine", "lr_schedule must be one of"),
+        ("drill_envs=9", "drill_envs must be between 0 and n_envs"),
+        ("drill_envs=-1", "drill_envs must be between 0 and n_envs"),
+        ("drill_seconds=0", "drill_seconds must be > 0"),
         ("net_arch=[]", "net_arch must be"),
     ],
 )
@@ -156,20 +157,54 @@ def test_it_trains_and_measures_in_the_simulator_it_was_given(
     assert run.model.get_env().get_attr("free_mode") == [True, True]  # type: ignore[union-attr]
 
 
-def test_the_training_races_are_seeded_from_the_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seeds: list[int | None] = []
+def _first_observations(cfg: PPOConfig) -> np.ndarray:
+    envs = make_envs(cfg, load_sim_config(overrides=tuple(cfg.sim_overrides)))
+    obs = envs.reset()
+    envs.close()
+    assert isinstance(obs, np.ndarray)
+    return obs
 
-    def spy(
-        make_env: Callable[[], RegattaEnv], n_envs: int, seed: int | None
-    ) -> VecEnv:
-        seeds.append(seed)
-        return make_vec_env(make_env, n_envs=n_envs, seed=seed)
 
-    monkeypatch.setattr(train_module, "make_vec_env", spy)
-    train(_tiny("seed=123", "eval.every_steps=1000"), tmp_path)
-    assert seeds == [123]
+def test_the_training_races_are_seeded_from_the_config() -> None:
+    a = _first_observations(_tiny("seed=123"))
+    b = _first_observations(_tiny("seed=123"))
+    c = _first_observations(_tiny("seed=124"))
+    assert np.array_equal(a, b)
+    assert not np.array_equal(a, c)
+    assert not np.array_equal(a[0], a[1])  # each simulator its own race
+
+
+def test_the_last_drill_envs_sail_start_drills() -> None:
+    cfg = _tiny("n_envs=4", "drill_envs=3", "drill_seconds=12.5", "batch_size=64")
+    envs = make_envs(cfg, load_sim_config(overrides=("mode=race",)))
+    ends = [env_cfg.episode.end_after_start_s for env_cfg in envs.get_attr("cfg")]
+    assert ends == [None, 12.5, 12.5, 12.5]
+
+
+def test_without_drills_every_simulator_sails_whole_races() -> None:
+    envs = make_envs(_tiny(), load_sim_config(overrides=("mode=race",)))
+    assert all(c.episode.end_after_start_s is None for c in envs.get_attr("cfg"))
+
+
+def test_the_start_config_drills_half_and_is_judged_on_whole_races() -> None:
+    cfg = load_ppo_config("ppo_start")
+    assert cfg.drill_envs * 2 == cfg.n_envs
+    assert cfg.sim_overrides == ["mode=race"]
+    assert cfg.learning_rate < load_ppo_config("ppo_race").learning_rate
+
+
+def test_drills_are_not_used_for_judging(tmp_path: Path) -> None:
+    # Every training simulator drills, ending 1 s after a 5 s countdown (6 s),
+    # yet the evaluation sails whole races: its 40-step (20 s) limit, not the
+    # drill, is what stops them.
+    cfg = _tiny(
+        "drill_envs=2",
+        "drill_seconds=1",
+        "sim_overrides=[mode=race,max_episode_steps=40,course.prestart_s=5]",
+        "eval.every_steps=1000",
+    )
+    evaluation = train(cfg, tmp_path).history[0][1]
+    assert all(e.time_s == 20.0 for e in evaluation.episodes)
 
 
 def test_a_saved_model_sails_as_a_policy(run: TrainResult) -> None:

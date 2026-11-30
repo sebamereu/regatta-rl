@@ -33,6 +33,10 @@ episode:
   # Further than this from the course centre ends the episode: the boat is
   # lost, and nothing useful is left to learn from it.
   out_of_bounds_m: 1200.0
+  # Start drills: cut each race off this many seconds after the gun, so a
+  # training run practises far more starts for the same number of steps
+  # (configs/ppo_start.yaml). null = sail the whole race.
+  end_after_start_s: null
 
 wind:
   # Schema and conventions: src/regatta_rl/sim/wind.py.
