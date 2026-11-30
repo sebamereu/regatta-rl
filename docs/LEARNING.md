@@ -8,8 +8,8 @@ written for the version of me that starts the next phase.
 Status: **Phase 2 in progress.** Phase 1 (the MDP, observation design,
 reward shaping, generalising across boats and courses, the first curriculum
 rung, how episodes end) is written up, and so are the baseline, the
-evaluation tool, the PPO runs, the curriculum test, and the first agent
-to beat the baseline. The
+evaluation tool, the PPO runs, the curriculum test, the first agent to
+beat the baseline, start drills, and DQN as a second opinion. The
 *(Phase N)* rows below come with their phases.
 
 ## Concept map
@@ -26,7 +26,7 @@ to beat the baseline. The
 | Heuristic baseline (why you need one) | `src/regatta_rl/agents/heuristic.py` | [below](#a-baseline-before-any-learning) |
 | Evaluating a policy, common random numbers | `src/regatta_rl/agents/evaluate.py` | [below](#measuring-a-sailor) |
 | Policy gradients, PPO | `configs/ppo.yaml`, `src/regatta_rl/agents/train.py` | [below](#ppo-learning-to-sail-from-nothing) |
-| Value-based methods, DQN | `configs/dqn.yaml` | Phase 2 |
+| Value-based methods, DQN, replay memory | `configs/dqn.yaml`, `build_model` in `train.py` | [below](#dqn-a-second-opinion) |
 | Exploration vs exploitation | `ent_coef` in `configs/ppo.yaml`, `deterministic=True` in `train.py` | [below](#ppo-learning-to-sail-from-nothing) |
 | Curriculum learning, start drills | `mode: free` then `mode: race`; `init_from`, `drill_envs` in `train.py` | [below](#free-mode-the-first-rung-of-a-curriculum), [tested](#racing-and-does-the-curriculum-help) |
 | Sim-to-real gap | `bridge/` | Phase 4 |
@@ -643,6 +643,69 @@ stop the search. Ways to go further, not tried yet: a finer timestep near
 the start, a feature for "seconds to reach the line at full speed", or a
 reward for speed across the line at the gun. Each changes the problem, so
 each would need checking against the real game first.
+
+## DQN: a second opinion
+
+PPO beat the baseline, but one method working does not show it was the
+right choice. DQN (Deep Q-Network, the 2015 Atari paper) learns in a
+different way, so it is the natural second opinion. `configs/dqn.yaml`
+gives it the same budget (6 million steps), simulators, network size and
+evaluation races as the PPO race run.
+
+**It learns values, not a policy.** PPO's actor outputs "how likely is
+each button". DQN's network outputs "how much reward is still to come if I
+press each button now, then sail well": the **Q-value** of each action.
+The policy is just "press the button with the highest Q". Learning uses
+the Bellman equation: the value of pressing a button here should equal the
+reward it brings plus `gamma` times the best value of where it leads.
+Every update nudges the network toward that.
+
+**Three tricks make it work**, each a setting in `configs/dqn.yaml`:
+
+* **Replay memory** (`buffer_size`): every step goes into a memory of the
+  last 200,000, and learning samples random batches from it. Old
+  experience is reused many times (PPO uses each step for one update, then
+  throws it away), and random sampling breaks the step-to-step correlation
+  of a race, which neural networks learn badly from.
+* **Target network** (`target_update_interval`): the "best value of where
+  it leads" comes from a frozen copy of the network, refreshed every
+  10,000 steps. Learning against an estimate of yourself that moves with
+  every update is a dog chasing its tail.
+* **Epsilon-greedy exploration** (`exploration_*`): with probability
+  epsilon, a random button; otherwise the best one. Epsilon falls from 1
+  (all random) to 0.02 over the first 10% of training. PPO explores
+  through its probabilities instead, and keeps exploring through the
+  entropy bonus.
+
+**What to expect, in theory.** DQN is more *sample-efficient* (reuse) but
+less *stable* (values feed on values), and it suits discrete actions,
+which these are. PPO is the more forgiving default. The run says which
+matters more here.
+
+**What happened.** 6 million steps, 15 minutes, on the same 50 new races
+(seeds 1000-1049):
+
+| Agent | Finished | Mean time | vs heuristic, race by race | Tacks | Over early |
+|---|---|---|---|---|---|
+| heuristic | 50/50 | 788 s | - | 6.6 | 0 |
+| **PPO** (race + start drills) | 50/50 | **784 s** | **4.5 s faster** (3.3 to 5.8), 40/50 | 14.9 | 3 |
+| DQN, best | 49/50 | 811 s | 22.3 s slower (18.7 to 25.9), 0/49 | 12.9 | 22 |
+| DQN, final | 50/50 | 819 s | 31.1 s slower (28.6 to 33.6), 0/50 | 19.9 | 23 |
+
+DQN learned to race, and faster at first than one might fear (all 50
+races finished by 1.2 million steps), but it never beat the heuristic in a
+single race. Most of the gap is **the start**: over early in 22 races of
+50, and 10.7 s late across the line on average, against PPO's 3 and
+5.7 s. On the legs it is only a few seconds behind (241, 118, 223 and
+139 s against PPO's 233, 113, 216 and 137 s). Its evaluations also
+swung more (40 of 50 finished at 3 million steps, 50 of 50 before and
+after), the instability the theory predicts.
+
+**So PPO it is**, for a measured reason rather than by default. One honest
+caveat: each method got one run with textbook settings, and DQN is
+known to be more sensitive to its settings. A tuned DQN might close some
+of the gap; that is a question for later, not one that changes the
+choice now.
 
 ## Reading list
 
