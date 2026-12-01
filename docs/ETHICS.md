@@ -35,6 +35,34 @@ No global screen capture and no global keyboard/mouse control: the agent can
 only see and touch the one page it opened. If that window is not focused,
 nothing happens.
 
+## The site's bot check, and where pictures of the game come from
+
+The game's site sits behind a bot check (Cloudflare, "Verify you are
+human"), and a Playwright-controlled browser does not pass it: on
+2026-11-30 the capture tool (`perception/capture.py`) recorded nothing but
+the verification page. **This project does not get past it.** Making an
+automated browser look like a person's is exactly the evasion ruled out
+below, and the check is a clear statement of what the site wants.
+
+So, for Phases 3 and 4, pictures of the game come from **the player's own
+screen recordings** (the Mac's recorder, the game window only), turned into
+frames by `perception/video.py`. That is a human taking their own
+screenshots, which is all those phases ever needed.
+
+**Open question for Phase 5.** The live loop was designed around one
+Playwright page, and that page cannot be opened. Any alternative (for
+example capturing the player's own browser window) touches the rules on
+global capture and input. It is decided only after reading the Terms of
+Use, and written down here before any code is written.
+
+## Other players in the recordings
+
+A recording of a public race shows other players' names (the leaderboard,
+names above boats). Recordings stay on the player's machine (`data/` is
+git-ignored). Before frames go to any outside service (for example a
+labelling tool), names are cropped out, or only tutorial and practice
+recordings, with no one else in them, are used.
+
 ## Where it is allowed to play
 
 Tutorial/training section, single-player and practice modes, or private
