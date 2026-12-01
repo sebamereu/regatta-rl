@@ -4,6 +4,12 @@
   recording into frames. How Phase 3 gets its pictures: the game's site
   does not let a program-controlled browser in, and this project does not
   disguise one.
+* :mod:`regatta_rl.perception.layout` — where each instrument is on the
+  screen (``configs/screen.yaml``), for a frame of any size.
+* :mod:`regatta_rl.perception.instruments` — reads speed, wind angle, wind
+  speed, timer and leg by matching characters; unsure means no reading.
+* :mod:`regatta_rl.perception.buttons` — reads whether best VMG is on and
+  where the spinnaker is.
 * :mod:`regatta_rl.perception.capture` — records screenshots of one
   browser page while a human plays. Reading only: no inputs are sent.
   Kept and tested, but blocked by the site's bot check (see ``video``).
