@@ -66,6 +66,25 @@ regions:
     box: [20, 236, 290, 281]   # Names also appear in the 3D view (labels, chat),
     anchor: left               # so masking this alone does not make a frame safe.
 
+  # --- the whole HUD, blacked out of the 3D view's training frames ---------------
+  # The detector learns boats and marks in the scene, not the interface drawn
+  # over it (perception/dataset.py: export_view). Generous on purpose.
+  hud_top_left:        # radar, leg, timer, the red penalty bar under it
+    box: [0, 0, 360, 240]
+    anchor: left
+  hud_menu:            # the menu button, top right
+    box: [1165, 25, 95, 85]
+    anchor: right
+  hud_panel:           # the instrument panel, all its rows: the horizon to
+    box: [1040, 105, 240, 155] # its left and above it stays in the picture
+    anchor: right
+  hud_right_buttons:   # chat and mirror buttons
+    box: [1170, 262, 110, 252]
+    anchor: right
+  hud_bottom_left:     # the four buttons and the hints under them ("TAB")
+    box: [20, 512, 505, 132]
+    anchor: left
+
 # Groups of regions that move together. In each frame the program looks for
 # the group's row inside `search` (a strip of `probe` columns, mostly white
 # along the row), then moves the members by how far the row is from

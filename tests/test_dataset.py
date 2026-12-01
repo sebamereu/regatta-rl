@@ -8,8 +8,11 @@ import pytest
 from numpy.typing import NDArray
 
 from regatta_rl.perception.dataset import (
+    HUD_REGIONS,
     export_minimap,
+    export_view,
     is_race_frame,
+    leaderboard_open,
     main,
     pick_frames,
 )
@@ -36,6 +39,15 @@ def _frame(*, race: bool, menu_patch: bool = False) -> NDArray[np.uint8]:
     return frame
 
 
+def _with_leaderboard(frame: NDArray[np.uint8]) -> NDArray[np.uint8]:
+    """The frame with the leaderboard open: rows of white names."""
+    out = frame.copy()
+    b = LAYOUT.box("leaderboard", WIDTH, HEIGHT)
+    for y in range(b.y0 + 10, b.y1 - 10, 25):
+        out[y : y + 6, b.x0 + 60 : b.x0 + 200] = 255
+    return out
+
+
 def _recording(tmp_path: Path, kinds: list[str], dt: float = 0.5) -> Path:
     recording = tmp_path / "rec"
     recording.mkdir()
@@ -43,7 +55,9 @@ def _recording(tmp_path: Path, kinds: list[str], dt: float = 0.5) -> Path:
         writer = csv.writer(f)
         writer.writerow(["frame", "t_s", "wall_time"])
         for i, kind in enumerate(kinds):
-            frame = _frame(race=kind == "race", menu_patch=kind == "menu")
+            frame = _frame(race=kind.startswith("race"), menu_patch=kind == "menu")
+            if kind == "race+leaderboard":
+                frame = _with_leaderboard(frame)
             iio.imwrite(recording / f"frame_{i:06d}.png", frame)
             writer.writerow([i, f"{i * dt:.3f}", ""])
     return recording
@@ -90,6 +104,55 @@ def test_the_command_line_exports(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recording = _recording(tmp_path, ["race", "race", "race"])
-    summary = main([str(recording), "--out", str(tmp_path / "out"), "--every", "0.5"])
+    out = str(tmp_path / "out")
+    summary = main(["minimap", str(recording), "--out", out, "--every", "0.5"])
     assert summary.written == 3
-    assert "Saved 3 map crops" in capsys.readouterr().out
+    assert "Saved 3 minimap pictures" in capsys.readouterr().out
+    summary = main(["view", str(recording), "--out", out, "--every", "1"])
+    assert summary.written == 2
+
+
+def test_3d_frames_are_whole_with_the_hud_blacked_out(tmp_path: Path) -> None:
+    out = tmp_path / "view"
+    recording = _recording(tmp_path, ["menu", "race"])
+    summary = export_view(recording, out, LAYOUT, every_s=0.5)
+    assert summary.written == 1 and summary.skipped == 1
+    frame = iio.imread(out / "rec_000001.jpg")
+    assert frame.shape[:2] == (HEIGHT, WIDTH)
+    for name in HUD_REGIONS:
+        b = LAYOUT.box(name, WIDTH, HEIGHT)
+        # Black, give or take JPEG's ringing at the edges.
+        assert frame[b.y0 + 3 : b.y1 - 3, b.x0 + 3 : b.x1 - 3].max() < 40, name
+    # The scene in the middle is kept (the synthetic sea, 20/70/110).
+    assert abs(int(frame[HEIGHT // 2, WIDTH // 2, 2]) - 110) < 10
+
+
+def test_the_leaderboard_is_blacked_out_only_when_open(tmp_path: Path) -> None:
+    assert not leaderboard_open(_frame(race=True), LAYOUT)
+    assert leaderboard_open(_with_leaderboard(_frame(race=True)), LAYOUT)
+    out = tmp_path / "view"
+    recording = _recording(tmp_path, ["race", "race+leaderboard"])
+    export_view(recording, out, LAYOUT, every_s=0.5)
+    b = LAYOUT.box("leaderboard", WIDTH, HEIGHT)
+    closed = iio.imread(out / "rec_000000.jpg")[
+        b.y0 + 20 : b.y1 - 20, b.x0 + 20 : b.x1 - 20
+    ]
+    opened = iio.imread(out / "rec_000001.jpg")[
+        b.y0 + 20 : b.y1 - 20, b.x0 + 20 : b.x1 - 20
+    ]
+    assert closed.mean() > 40  # the sea is kept
+    assert opened.max() < 40  # the names are gone
+
+
+def test_the_hud_regions_cover_every_instrument_and_button() -> None:
+    hud = [LAYOUT.box(n, WIDTH, HEIGHT) for n in HUD_REGIONS]
+    covered = (
+        "boat_speed", "timer", "leg", "minimap", "button_best_vmg",
+        "button_spinnaker", "twa", "wind_speed",
+    )  # fmt: skip
+    for name in covered:
+        b = LAYOUT.box(name, WIDTH, HEIGHT)
+        inside = any(
+            h.x0 <= b.x0 and h.y0 <= b.y0 and b.x1 <= h.x1 and b.y1 <= h.y1 for h in hud
+        )
+        assert inside, name
