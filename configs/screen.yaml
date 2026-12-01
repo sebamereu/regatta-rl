@@ -1,0 +1,80 @@
+# Where each instrument is on the game's screen. Schema: ScreenLayout in
+# src/regatta_rl/perception/layout.py. Check it against any frame with:
+#
+#   uv run python -m regatta_rl.perception.layout <frame.jpg> --out boxes.png
+#
+# Boxes are [x, y, width, height] in pixels of the REFERENCE frame below,
+# measured by hand on frame 400 of the 2026-11-28 recording (a Nacra 17
+# race, game window 2204x1110 resized to 1280x644).
+#
+# The game draws its HUD attached to the screen's left and right edges and
+# scaled with the window's HEIGHT (an assumption, to be checked on a
+# recording of another window shape). So each box also names the edge it
+# is attached to, and in a frame of another size it keeps the same distance
+# from that edge, scaled by height. A box anchored right stays glued to the
+# right edge however wide the window is. (Top or bottom needs no anchor:
+# scaling by height puts a box measured from either in the same place.)
+
+reference:
+  width: 1280
+  height: 644
+
+regions:
+  # --- the instruments, top right (the numbers the agent needs) --------------
+  boat_speed:          # "24.2 NDS": boat speed in knots
+    box: [1155, 117, 108, 29]
+    anchor: right
+  # Under the speed, rows come and go: a VMG row (green "AUTO VMG" when best
+  # VMG is on), and before the start a red row with a boat-on-waves icon.
+  # So the white row with the wind angle and wind speed slides down 0, 1 or
+  # 2 rows: twa and wind_speed are found through the floating group below,
+  # their boxes measured where the row was in the reference frame.
+  twa:                 # "-152°": signed true wind angle
+    box: [1085, 192, 61, 29]
+    anchor: right
+  wind_speed:          # "24.5 NDS": true wind speed
+    box: [1188, 192, 78, 29]
+    anchor: right
+
+  # --- top left -----------------------------------------------------------------
+  timer:               # "-00:03" countdown before the start, "00:47" race time after
+    box: [238, 78, 87, 39]
+    anchor: left
+  leg:                 # "2/6" after the word BORDO: current leg of all legs
+    box: [276, 28, 62, 37]
+    anchor: left
+  minimap:             # the round course map: own boat, marks, opponents
+    box: [30, 20, 212, 212]
+    anchor: left
+
+  # --- the four buttons, bottom left (their colour says their state) ------------
+  button_best_vmg:
+    box: [37, 527, 108, 90]
+    anchor: left
+  button_tack:
+    box: [160, 527, 108, 90]
+    anchor: left
+  button_flap:
+    box: [282, 527, 106, 90]
+    anchor: left
+  button_spinnaker:
+    box: [402, 527, 108, 90]
+    anchor: left
+
+  # --- privacy -----------------------------------------------------------------------
+  leaderboard:         # other players' names in public races (docs/ETHICS.md).
+    box: [20, 236, 290, 281]   # Names also appear in the 3D view (labels, chat),
+    anchor: left               # so masking this alone does not make a frame safe.
+
+# Groups of regions that move together. In each frame the program looks for
+# the group's row inside `search` (a strip of `probe` columns, mostly white
+# along the row), then moves the members by how far the row is from
+# `reference_top`, its top in the reference frame.
+floating:
+  wind_row:
+    search: [1050, 150, 216, 140]   # where the white row can be
+    anchor: right
+    probe: [1060, 80]               # x and width of the strip that is white
+    reference_top: 194
+    row_height: 25                  # the white row's height, reference pixels
+    members: [twa, wind_speed]

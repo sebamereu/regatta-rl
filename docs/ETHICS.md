@@ -57,11 +57,13 @@ Use, and written down here before any code is written.
 
 ## Other players in the recordings
 
-A recording of a public race shows other players' names (the leaderboard,
-names above boats). Recordings stay on the player's machine (`data/` is
-git-ignored). Before frames go to any outside service (for example a
-labelling tool), names are cropped out, or only tutorial and practice
-recordings, with no one else in them, are used.
+A recording of a public race shows other players' names: in the
+leaderboard, and in the 3D view (labels above boats, chat messages), where
+they can appear anywhere. Recordings stay on the player's machine (`data/`
+is git-ignored). **Whole frames never leave it.** What may go to an outside
+service (for example a labelling tool) is crops of the instruments and the
+course map (`configs/screen.yaml`), which show no names; or frames from
+tutorial and practice sessions, with no one else in them.
 
 ## Where it is allowed to play
 
