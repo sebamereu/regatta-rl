@@ -10,6 +10,8 @@
   speed, timer and leg by matching characters; unsure means no reading.
 * :mod:`regatta_rl.perception.buttons` — reads whether best VMG is on and
   where the spinnaker is.
+* :mod:`regatta_rl.perception.dataset` — course-map crops from recordings,
+  the detector's raw material (race frames only, one a second).
 * :mod:`regatta_rl.perception.capture` — records screenshots of one
   browser page while a human plays. Reading only: no inputs are sent.
   Kept and tested, but blocked by the site's bot check (see ``video``).
