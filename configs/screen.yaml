@@ -30,7 +30,7 @@ regions:
   # 2 rows: twa and wind_speed are found through the floating group below,
   # their boxes measured where the row was in the reference frame.
   twa:                 # "-152°": signed true wind angle
-    box: [1085, 192, 61, 29]
+    box: [1085, 192, 56, 29]
     anchor: right
   wind_speed:          # "24.5 NDS": true wind speed
     box: [1188, 192, 78, 29]
@@ -38,10 +38,10 @@ regions:
 
   # --- top left -----------------------------------------------------------------
   timer:               # "-00:03" countdown before the start, "00:47" race time after
-    box: [238, 78, 87, 39]
+    box: [246, 84, 72, 28]     # inside the slanted panel: its edges are not text
     anchor: left
   leg:                 # "2/6" after the word BORDO: current leg of all legs
-    box: [276, 28, 62, 37]
+    box: [276, 28, 72, 37]
     anchor: left
   minimap:             # the round course map: own boat, marks, opponents
     box: [30, 20, 212, 212]
