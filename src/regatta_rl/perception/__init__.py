@@ -14,6 +14,8 @@
   the detector's raw material (race frames only, one a second).
 * :mod:`regatta_rl.perception.prelabel` — proposes boxes (a COCO detector
   for boats, colour for buoys) for a person to accept or reject.
+* :mod:`regatta_rl.perception.labelstudio` — finishing the labels by hand
+  in Label Studio, run locally with its reporting switched off.
 * :mod:`regatta_rl.perception.capture` — records screenshots of one
   browser page while a human plays. Reading only: no inputs are sent.
   Kept and tested, but blocked by the site's bot check (see ``video``).
