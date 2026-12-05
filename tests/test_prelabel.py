@@ -2,6 +2,7 @@
 
 import csv
 from pathlib import Path
+from typing import Any, ClassVar
 
 import numpy as np
 import pytest
@@ -101,3 +102,71 @@ def test_an_unknown_decision_is_an_error(tmp_path: Path) -> None:
     review = _review(tmp_path, [("a.png", 20, 10, 60, 50, "buoy")])
     with pytest.raises(ValueError, match="is not one of"):
         pl.apply(review, tmp_path / "images", tmp_path / "labels")
+
+
+# --- the second round -----------------------------------------------------------------
+
+
+def test_iou_of_boxes() -> None:
+    assert pl.iou((0, 0, 10, 10), (0, 0, 10, 10)) == 1.0
+    assert pl.iou((0, 0, 10, 10), (20, 20, 30, 30)) == 0.0
+    assert pl.iou((0, 0, 10, 10), (5, 0, 15, 10)) == pytest.approx(1 / 3)
+
+
+class _FakeBoxes:
+    def __init__(
+        self, rows: list[tuple[tuple[int, int, int, int], float, int]]
+    ) -> None:
+        self.xyxy = _List([list(b) for b, _, _ in rows])
+        self.conf = _List([s for _, s, _ in rows])
+        self.cls = _List([c for _, _, c in rows])
+
+
+class _List(list):  # type: ignore[type-arg]
+    def tolist(self) -> list:  # type: ignore[type-arg]
+        return list(self)
+
+
+class _FakeYOLO:
+    """Proposes the same boxes on every frame: airplane, car, a known box, HUD."""
+
+    names: ClassVar[dict[int, str]] = {0: "airplane", 1: "car", 2: "boat"}
+
+    def __init__(self, weights: str) -> None:
+        self.weights = weights
+
+    def predict(self, *_: object, **__: object) -> list[object]:
+        result: Any = type("R", (), {})()
+        result.boxes = _FakeBoxes(
+            [
+                ((100, 40, 130, 80), 0.6, 0),  # an airplane: a catamaran, kept
+                ((140, 40, 160, 80), 0.6, 1),  # a car: never one of ours
+                ((20, 10, 60, 50), 0.5, 2),  # overlaps an already reviewed box
+                ((0, 60, 30, 99), 0.5, 2),  # on the blacked-out HUD
+            ]
+        )
+        return [result]
+
+
+def test_the_second_round_keeps_only_new_boxes_of_useful_classes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ultralytics_models = pytest.importorskip("ultralytics.models")
+    monkeypatch.setattr(ultralytics_models, "YOLO", _FakeYOLO)
+    review = _review(tmp_path, [("a.png", 20, 10, 60, 50, "boat")])
+    image = _image()
+    image[60:100, 0:30] = 0  # the blacked-out HUD
+    iio.imwrite(tmp_path / "images" / "a.png", image)
+
+    added = pl.propose_more(tmp_path / "images", Path("w.pt"), review)
+    assert added == 1
+    with review.open() as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 2
+    new = rows[-1]
+    assert (new["id"], new["source"], new["decision"]) == (
+        "1",
+        "coco-more:airplane",
+        "",
+    )
+    assert (new["x0"], new["y0"], new["x1"], new["y1"]) == ("100", "40", "130", "80")

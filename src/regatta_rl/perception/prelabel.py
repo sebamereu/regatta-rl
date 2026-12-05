@@ -21,6 +21,14 @@ The proposals
 
 The review
 ----------
+A second round (``propose --more``) catches boats the first never
+proposed: the COCO classes the game's boats are mistaken for
+(:data:`MORE_CLASSES`: a foiling catamaran looks like an airplane to a
+model trained on photos), down to :data:`MORE_SCORE`, keeping only boxes
+that overlap nothing already reviewed and do not lie on the blacked-out
+HUD. They are appended
+to ``review.csv`` with empty decisions, source ``coco-more:<COCO class>``.
+
 ``propose`` writes ``review.csv``: one row per proposal, with its frame,
 box (pixels), source, score and an empty ``decision``. The reviewer fills
 ``decision`` with a class name (:data:`CLASSES`) or ``no``; ``apply``
@@ -76,6 +84,23 @@ ORANGE_MIN_VALUE = 140
 
 #: Orange blobs smaller than this (pixels) are noise.
 MIN_ORANGE_AREA = 6
+
+#: The second round's lowest score.
+MORE_SCORE = 0.10
+
+#: COCO classes the game's boats are mistaken for (found by looking at a
+#: first try with every class): foiling catamarans look like airplanes,
+#: surfboards or kites; far sails like people or birds. Others it proposed
+#: were always something else: "refrigerator" was the edge of a blacked-out
+#: box, "sports ball" small green objects floating on the water.
+MORE_CLASSES = frozenset({"boat", "airplane", "surfboard", "kite", "person", "bird"})
+
+#: A new box overlapping an already reviewed one by more than this (IoU) is
+#: the same thing, already decided.
+SAME_BOX_IOU = 0.3
+
+#: A box whose pixels are mostly this dark lies on the blacked-out HUD.
+HUD_DARK = 12
 
 REVIEW_FIELDS = ("id", "image", "x0", "y0", "x1", "y1", "source", "score", "decision")
 
@@ -296,6 +321,70 @@ def apply(review: Path, images: Path, labels: Path) -> tuple[int, int]:
     return frames, boxes
 
 
+def iou(a: Sequence[float], b: Sequence[float]) -> float:
+    """Intersection over union of two ``(x0, y0, x1, y1)`` boxes."""
+    w = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    h = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = w * h
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def propose_more(
+    images: Path, weights: Path, review: Path, *, imgsz: int = 1280
+) -> int:
+    """Append second-round proposals for the frames already in ``review``.
+
+    Args:
+        images: The folder of frames.
+        weights: A COCO-pretrained YOLO model.
+        review: The review file, already holding a first round.
+        imgsz: The detector's input size.
+
+    Returns:
+        How many proposals were appended.
+    """
+    import imageio.v3 as iio
+
+    os.environ.setdefault("YOLO_OFFLINE", "1")  # no usage statistics sent
+    from ultralytics.models import YOLO
+
+    with review.open() as f:
+        old = list(csv.DictReader(f))
+    seen: dict[str, list[tuple[float, float, float, float]]] = {}
+    for r in old:
+        box = (float(r["x0"]), float(r["y0"]), float(r["x1"]), float(r["y1"]))
+        seen.setdefault(r["image"], []).append(box)
+    next_id = max((int(r["id"]) for r in old), default=-1) + 1
+    model = YOLO(str(weights))
+    added = []
+    for name in sorted(seen):
+        image = np.asarray(iio.imread(images / name))[..., :3]
+        results: Any = model.predict(
+            image, conf=MORE_SCORE, imgsz=imgsz, device="cpu", verbose=False
+        )
+        boxes = results[0].boxes
+        for (x0, y0, x1, y1), score, cls in zip(
+            boxes.xyxy.tolist(), boxes.conf.tolist(), boxes.cls.tolist(), strict=True
+        ):
+            box = (round(x0), round(y0), round(x1), round(y1))
+            label = str(model.names[int(cls)]).replace(" ", "_")
+            if label not in MORE_CLASSES:
+                continue
+            if any(iou(box, other) > SAME_BOX_IOU for other in seen[name]):
+                continue  # already decided
+            pixels = image[box[1] : box[3], box[0] : box[2]]
+            if pixels.size == 0 or (pixels.max(axis=2) < HUD_DARK).mean() > 0.5:
+                continue  # on the blacked-out HUD
+            seen[name].append(box)
+            source = f"coco-more:{label}"
+            added.append([next_id, name, *box, source, round(float(score), 3), ""])
+            next_id += 1
+    with review.open("a", newline="") as f:
+        csv.writer(f).writerows(added)
+    return len(added)
+
+
 def main(argv: Sequence[str] | None = None) -> int | tuple[int, int]:
     """``propose`` boxes for review, or ``apply`` a finished review.
 
@@ -310,8 +399,15 @@ def main(argv: Sequence[str] | None = None) -> int | tuple[int, int]:
     parser.add_argument("dataset", type=Path, help="e.g. data/datasets/view")
     parser.add_argument("--count", type=int, default=300, help="frames to pre-label")
     parser.add_argument("--weights", type=Path, default=Path("data/weights/yolo11n.pt"))
+    parser.add_argument(
+        "--more", action="store_true", help="second round, appended to review.csv"
+    )
     args = parser.parse_args(argv)
     images, review = args.dataset / "images", args.dataset / "review.csv"
+    if args.command == "propose" and args.more:
+        n = propose_more(images, args.weights, review)
+        print(f"Appended {n} second-round proposals to {review}")
+        return n
     if args.command == "propose":
         chosen = spread(sorted(images.glob("*.jpg")), args.count)
         n = propose(chosen, args.weights, review)
